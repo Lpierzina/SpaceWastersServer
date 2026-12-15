@@ -51,9 +51,15 @@ Node only treats a request as an upgrade when it has both `Upgrade: websocket` a
 `Connection: Upgrade`, so `src/ws.mjs` puts the missing header back before Node reads the request.
 Without that, the server answers the handshake as a plain page and every game connection fails.
 
+If WebSockets still don't get through, the game falls back to **HTTP long-polling** (`POST /poll`,
+see `docs/PROTOCOL.md`), which carries the same messages over ordinary requests.
+`/debug/ws` lists the last 20 WebSocket handshakes as they reached the server: header names, plus
+the `Upgrade`/`Connection` values. Use it to see what a host's proxy did to them.
+
 - **One instance** (`min_instances` = `max_instances` = 1): every room lives in that process's
   memory, so all players must reach the same one. It stays warm so a race is never cold-started.
-- **`max_concurrency` 1000**: each open WebSocket holds one request slot for as long as it is open.
+- **`max_concurrency` 1000**: each open WebSocket holds one request slot for as long as it is open,
+  and so does each polling player's waiting receive (up to 15 s at a time).
 - Rooms are in memory: a redeploy ends races in progress and the games return to the menu.
 
 After deploying, check `https://<your-server-host>/health`, then point the game at
@@ -65,6 +71,7 @@ After deploying, check `https://<your-server-host>/health`, then point the game 
 |---|---|
 | `server.mjs` | HTTP + WebSocket server, health, heartbeat |
 | `src/ws.mjs` | RFC 6455 WebSocket handshake and framing (text only) |
+| `src/poll.mjs` | HTTP long-polling transport (`POST /poll`) |
 | `src/rooms.mjs` | the lobby: players, rooms, the race flow |
 | `src/protocol.mjs` | protocol version, tracks, racers, limits, name cleaning |
 | `docs/PROTOCOL.md` | every message |
