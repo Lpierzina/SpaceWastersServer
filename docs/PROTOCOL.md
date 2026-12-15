@@ -1,6 +1,8 @@
 # SpaceWasters multiplayer protocol (version 1)
 
-One WebSocket per player. Every message is a JSON text frame `{ "t": "<type>", ...fields }`.
+One connection per player: a WebSocket, or HTTP long-polling where WebSockets can't get through
+(see [HTTP long-polling](#http-long-polling)). Every message is JSON `{ "t": "<type>", ...fields }`,
+a text frame on a WebSocket.
 Times called `s`, `startAt` are **server clock** milliseconds (Unix epoch); race times are seconds.
 
 The server is a **relay**, not a referee. Each game simulates its own ship and reports it;
@@ -16,6 +18,27 @@ effects, and settles results.
 
 `hello` must come first. A different `v` gets `error{code:"version"}` and the socket is closed.
 Clients estimate the clock offset from `ping`/`pong`: `offset ≈ s − (c + rtt/2)`.
+
+## HTTP long-polling
+
+The same messages, over `POST /poll` (also `/api/poll`). The body is JSON sent as `text/plain`, so
+browsers make a simple cross-origin request with no preflight. Messages travel as strings `m`,
+numbered `n` from 1 in each direction.
+
+| Request | Reply |
+|---|---|
+| `{}` | `{ sid, in:[] }`: opens a session (same origin rules as WebSockets) |
+| `{ sid, ack, wait }` | `{ in:[{ n, m }, …] }`: every message after `ack`, held up to `wait` ms (max 15 000) until there is one |
+| `{ sid, out:[{ n, m }, …] }` | `{}`: client messages; any `n` already handled is skipped, so a send can be retried |
+| `{ sid, bye:true }` | `{}`: leave |
+
+- The server keeps each message until a later `ack` covers it, so a lost reply is recovered by
+  polling again with the same `ack`.
+- One receive at a time: a new one answers the previous one at once.
+- Any reply can include `closed:{ code, reason }`: the session is over (an unknown `sid` gets
+  code 4404). A session that hasn't polled for 15 s is closed.
+- `ping`/`pong` work as on a WebSocket. Updates arrive in batches about one round trip apart, so
+  the game draws other ships further behind the live clock when polling.
 
 ## Rooms
 
