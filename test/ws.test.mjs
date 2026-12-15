@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { acceptKey, encodeFrame, attachWebSocket } from '../src/ws.mjs';
+import { acceptKey, encodeFrame, attachWebSocket, fixUpgradeHead } from '../src/ws.mjs';
 
 test('the accept key matches the RFC 6455 example', () => {
   assert.equal(acceptKey('dGhlIHNhbXBsZSBub25jZQ=='), 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=');
@@ -126,4 +126,68 @@ test('fragmented frames from a raw client are reassembled; unmasked frames are r
   });
   assert.equal(code, 1002);
   await s.stop();
+});
+
+test('fixUpgradeHead adds Connection: Upgrade only to a websocket handshake that lacks it', () => {
+  const ws = 'GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nSec-WebSocket-Key: k';
+  assert.equal(fixUpgradeHead(ws), 'GET / HTTP/1.1\r\nConnection: Upgrade\r\nHost: x\r\nUpgrade: websocket\r\nSec-WebSocket-Key: k');
+  // a Connection header without the upgrade token is replaced
+  assert.equal(fixUpgradeHead(ws + '\r\nConnection: keep-alive'), 'GET / HTTP/1.1\r\nConnection: Upgrade\r\nHost: x\r\nUpgrade: websocket\r\nSec-WebSocket-Key: k');
+  const good = ws + '\r\nConnection: keep-alive, Upgrade';
+  assert.equal(fixUpgradeHead(good), good);
+  const plain = 'GET /health HTTP/1.1\r\nHost: x\r\nConnection: keep-alive';
+  assert.equal(fixUpgradeHead(plain), plain);
+});
+
+/** send raw bytes (in pieces, to exercise buffering) and collect the reply until `until` matches */
+function rawExchange(port, pieces, until) {
+  return new Promise((res, rej) => {
+    const sock = connect(port, '127.0.0.1', async () => {
+      for (const p of pieces) { sock.write(p); await new Promise(r => setTimeout(r, 15)); }
+    });
+    let buf = Buffer.alloc(0);
+    const t = setTimeout(() => { sock.destroy(); rej(new Error('no reply: ' + buf.toString())); }, 3000);
+    sock.on('data', d => {
+      buf = Buffer.concat([buf, d]);
+      const out = until(buf, sock);
+      if (out !== undefined) { clearTimeout(t); sock.destroy(); res(out); }
+    });
+    sock.on('error', rej);
+  });
+}
+
+test('a handshake replayed by a proxy that dropped the Connection header still upgrades', async () => {
+  const s = await echo();
+  const key = randomBytes(16).toString('base64');
+  // what Shadw's edge sends to the app: no Connection header, its own headers added
+  const head = `GET / HTTP/1.1\r\nhost: spacewastersserver.shadw.app\r\nx-hive-proxied: 1\r\nx-hive-request-id: abc\r\n`
+    + `upgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: ${key}\r\norigin: https://spacewastelandracer.shadw.app\r\n\r\n`;
+  const p = Buffer.from('hey'), mask = randomBytes(4), body = Buffer.from(p);
+  for (let i = 0; i < body.length; i++) body[i] ^= mask[i & 3];
+  let sent = false;
+  const reply = await rawExchange(s.port, [head.slice(0, 40), head.slice(40)], (buf, sock) => {
+    const end = buf.indexOf('\r\n\r\n');
+    if (end < 0) return;
+    const status = buf.subarray(0, end).toString();
+    assert.match(status, /^HTTP\/1\.1 101 /);
+    assert.ok(status.includes(acceptKey(key)));
+    if (!sent) { sent = true; sock.write(Buffer.concat([Buffer.from([0x81, 0x80 | p.length]), mask, body])); }
+    const rest = buf.subarray(end + 4);
+    if (rest.length >= 2 && rest.length >= 2 + rest[1]) return rest.subarray(2, 2 + rest[1]).toString();
+  }).finally(() => s.stop());
+  assert.equal(reply, 'echo:hey');
+});
+
+test('plain HTTP requests are untouched, including keep-alive', async () => {
+  const s = await echo();
+  const two = 'GET /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n';
+  const text = await rawExchange(s.port, [two.slice(0, 10), two.slice(10)], buf => {
+    const t = buf.toString();
+    if ((t.match(/plain/g) || []).length === 2) return t;
+  }).catch(e => { s.stop(); throw e; });
+  assert.equal((text.match(/HTTP\/1\.1 200 OK/g) || []).length, 2);
+  try {
+    const res = await fetch(`http://127.0.0.1:${s.port}/`);
+    assert.equal(await res.text(), 'plain');
+  } finally { await s.stop(); }
 });

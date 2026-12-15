@@ -46,6 +46,11 @@ real server.
 to it (WebSocket upgrades are passed straight through). There is no `package.json` and no build
 step, so Shadw runs the files as they are.
 
+Shadw's edge drops the `Connection` header when it hands a WebSocket handshake to the function.
+Node only treats a request as an upgrade when it has both `Upgrade: websocket` and
+`Connection: Upgrade`, so `src/ws.mjs` puts the missing header back before Node reads the request.
+Without that, the server answers the handshake as a plain page and every game connection fails.
+
 - **One instance** (`min_instances` = `max_instances` = 1): every room lives in that process's
   memory, so all players must reach the same one. It stays warm so a race is never cold-started.
 - **`max_concurrency` 1000**: each open WebSocket holds one request slot for as long as it is open.

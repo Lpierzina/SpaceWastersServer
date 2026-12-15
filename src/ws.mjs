@@ -128,6 +128,7 @@ export class WsConnection extends EventEmitter {
  * `accept(req)` may return false to refuse one (403).
  */
 export function attachWebSocket(server, { onConnection, accept = () => true, maxMessage } = {}) {
+  repairUpgradeHeaders(server);
   server.on('upgrade', (req, socket) => {
     const key = req.headers['sec-websocket-key'];
     const ok = String(req.headers.upgrade || '').toLowerCase() === 'websocket' && typeof key === 'string' && key.length >= 16
@@ -144,4 +145,62 @@ export function attachWebSocket(server, { onConnection, accept = () => true, max
     const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
     onConnection(new WsConnection(socket, { maxMessage, ip }), req);
   });
+}
+
+const HEAD_LIMIT = 16384;
+
+/**
+ * Add `Connection: Upgrade` to a WebSocket handshake that arrives without it.
+ *
+ * Node only treats a request as an upgrade when it carries both `Upgrade: websocket` and
+ * `Connection: Upgrade`. Some proxies drop `Connection` (a hop-by-hop header) when they replay
+ * the handshake to the app: Shadw's edge does. Node then answers it as a plain GET, and the
+ * browser's WebSocket fails. So the first request head on each connection is read here, fixed if
+ * needed, and handed to Node's HTTP parser as if it had arrived that way.
+ */
+export function fixUpgradeHead(head) {
+  const lines = head.split('\r\n');
+  const has = re => lines.some((l, i) => i > 0 && re.test(l));
+  if (!has(/^upgrade:\s*websocket\s*$/i) || has(/^connection:.*\bupgrade\b/i)) return head;
+  const kept = lines.filter((l, i) => i === 0 || !/^connection:/i.test(l));
+  return [kept[0], 'Connection: Upgrade', ...kept.slice(1)].join('\r\n');
+}
+
+function repairUpgradeHeaders(server) {
+  if (server.__upgradeRepair) return;
+  server.__upgradeRepair = true;
+  const emit = server.emit;
+  server.emit = function (event, socket, ...rest) {
+    if (event !== 'connection') return emit.call(this, event, socket, ...rest);
+    let buf = Buffer.alloc(0), done = false;
+    const handOff = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      socket.removeListener('data', onData);
+      socket.removeListener('end', handOff);
+      socket.removeListener('error', handOff);
+      socket.pause();
+      const end = buf.indexOf('\r\n\r\n');
+      if (end >= 0) {
+        const head = buf.subarray(0, end).toString('latin1');
+        const fixed = fixUpgradeHead(head);
+        if (fixed !== head) buf = Buffer.concat([Buffer.from(fixed, 'latin1'), buf.subarray(end)]);
+      }
+      if (buf.length) socket.unshift(buf);
+      emit.call(this, 'connection', socket, ...rest);
+      socket.resume();
+    };
+    const onData = chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      if (buf.indexOf('\r\n\r\n') >= 0 || buf.length >= HEAD_LIMIT) handOff();
+    };
+    // a client that never finishes its head is left to Node's own timeouts
+    const timer = setTimeout(handOff, 10000);
+    timer.unref?.();
+    socket.on('data', onData);
+    socket.once('end', handOff);
+    socket.once('error', handOff);
+    return true;
+  };
 }

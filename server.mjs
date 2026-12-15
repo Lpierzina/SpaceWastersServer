@@ -5,7 +5,7 @@ import { attachWebSocket } from './src/ws.mjs';
 import { Lobby } from './src/rooms.mjs';
 import { LIMITS, PROTOCOL_VERSION } from './src/protocol.mjs';
 
-export const SERVER_VERSION = '1.0.0';
+export const SERVER_VERSION = '1.0.1';
 
 /**
  * Build the server (not yet listening). `origins`: allowed browser origins for WebSocket connections
