@@ -1,0 +1,20 @@
+{
+  "project": "spacewastersserver",
+  "functions": [
+    {
+      "name": "game",
+      "runtime": "node",
+      "start_cmd": ["node", "server.mjs"],
+      "protocol": "ws",
+      "memory_mib": 256,
+      "min_instances": 1,
+      "max_instances": 1,
+      "max_concurrency": 1000,
+      "idle_ttl_secs": 3600,
+      "max_duration_secs": 300
+    }
+  ],
+  "routes": [
+    { "pattern": "/", "target": { "function": "game" } }
+  ]
+}

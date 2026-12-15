@@ -1,0 +1,102 @@
+# SpaceWasters multiplayer protocol (version 1)
+
+One WebSocket per player. Every message is a JSON text frame `{ "t": "<type>", ...fields }`.
+Times called `s`, `startAt` are **server clock** milliseconds (Unix epoch); race times are seconds.
+
+The server is a **relay**, not a referee. Each game simulates its own ship and reports it;
+the server runs rooms, starts every race on one shared clock, forwards ship states and
+effects, and settles results.
+
+## Connecting
+
+| Client sends | Server replies |
+|---|---|
+| `{ t:"hello", v:1, name:"Ana", racer:"nyla" }` | `{ t:"welcome", id:"p1", name, v:1, s, tracks:[…], racers:[…], roomSize:8 }` |
+| `{ t:"ping", c:<client ms> }` | `{ t:"pong", c, s }` |
+
+`hello` must come first. A different `v` gets `error{code:"version"}` and the socket is closed.
+Clients estimate the clock offset from `ping`/`pong`: `offset ≈ s − (c + rtt/2)`.
+
+## Rooms
+
+| Client sends | What happens |
+|---|---|
+| `{ t:"quick" }` | Joins the fullest public room in its lobby, or opens a new public room. |
+| `{ t:"create", public?:bool }` | Opens a room (private unless `public:true`); you are host. |
+| `{ t:"join", code:"K7QX" }` | Joins a room by its four-character code (lobby only). |
+| `{ t:"leave" }` | Leaves; replies `{ t:"room", room:null }`. |
+| `{ t:"set", name?, racer?, ready? }` | Changes your name, racer (`vex` `nyla` `grokk` `k7`) or ready flag (lobby only for racer and ready). |
+| `{ t:"config", track:"track05" }` | Host only: picks the track (`track01` … `track10`). |
+| `{ t:"start" }` | Host only: starts the race once everyone else is ready. |
+
+After any change everyone in the room gets the room as it now is:
+
+```json
+{ "t": "room", "room": { "code": "K7QX", "public": false, "host": "p1", "phase": "lobby",
+  "track": "track05", "race": 0,
+  "players": [ { "id": "p1", "name": "Ana", "racer": "nyla", "slot": 0, "ready": false } ] } }
+```
+
+`slot` (0–7) is stable while you stay in the room; games use it for your ship colour.
+When a player goes, the others get `{ t:"left", id }`. If the host goes, the lowest slot becomes host.
+A **public** room starts on its own once two or more players are all ready.
+
+## A race
+
+1. Server → all: `{ t:"start", race:<n>, track, startAt, s, grid:[ids…], room }`.
+   `grid` is the starting order (front first). GO is at `startAt` on the server clock
+   (5 seconds after `s`); games run their own countdown to it.
+2. Client → server, about 15–20 times a second:
+   `{ t:"state", race:<n>, k:<seq>, d:{ p, x, y, yw, pt, v, l, h, f } }`
+
+   | field | meaning |
+   |---|---|
+   | `p` | progress: distance flown along the track since the start line (laps included) |
+   | `x`, `y` | position in the track's cross-section |
+   | `yw`, `pt` | nose yaw and pitch relative to the track (radians) |
+   | `v` | speed |
+   | `l` | laps completed |
+   | `h` | hull, 0–1 |
+   | `f` | flags: 1 boosting, 2 wrecked (respawning), 4 phasing, 8 ramming, 16 jammed, 32 finished, 64 towing |
+
+   Server → all, 20 times a second, the states that changed since the last tick:
+   `{ t:"states", s, race, p:[ { id, k, p, x, y, yw, pt, v, l, h, f }, … ] }`
+   Only those fields, only numbers, are relayed. States for another `race` are dropped.
+3. Effects one player's ship has on another's:
+   `{ t:"fx", kind:"emp"|"ram", to:[ids…], a?, b? }` → each named player gets
+   `{ t:"fx", kind, from, a, b }` and applies it to its own ship. The game sends `emp` (K-7's pulse
+   jams the ships it reached). Bumps and Grokk's ram need no message: each game sees the other
+   ships next to its own and shoves only its own ship. `ram` (with `a`/`b` a direction) is relayed
+   for games that want to send it.
+4. Crossing the line: `{ t:"finish", race, time:<seconds> }` → all get
+   `{ t:"finished", id, time, place }` (`place` = order of arrival so far).
+   The server keeps `time` within a couple of seconds of its own clock.
+5. The race is called when everyone still connected has finished, 45 s after the first finisher,
+   or after 15 minutes. All get
+   `{ t:"results", race, track, results:[ { id, name, racer, place, time|null } ] }`
+   (unfinished players ranked by progress, `time:null`) and then a `room` in phase `lobby`
+   with everyone's ready flag cleared.
+
+Joining is only possible in the lobby. A player who drops mid-race is removed and no longer
+holds the race up.
+
+## Errors
+
+`{ t:"error", code, msg }` — `msg` is shown to players as is.
+
+| code | when |
+|---|---|
+| `hello` | anything but `hello`/`ping` before `hello` |
+| `version` | protocol mismatch (the socket closes) |
+| `bad` | not JSON, no type, unknown type or track |
+| `noroom` | unknown code, or not in a room |
+| `roomfull`, `racing` | can't join that room now |
+| `host`, `notready` | only the host may do that, or someone isn't ready |
+| `busy`, `full` | the server is out of rooms or connections |
+| `rate` | more than 60 messages a second (keep it up and the socket closes) |
+
+## Limits
+
+8 players a room, 500 rooms, 2000 connections, 16 KB a message, 60 messages a second,
+names of up to 16 letters, digits, spaces and `. _ -`. Text frames only. The server pings every
+20 seconds and drops a connection that has been silent for 60.
