@@ -1,3 +1,65 @@
 # SpaceWasters Server
 
-The multiplayer server for SpaceWasters: Wreck Racing.
+The multiplayer server for **SpaceWasters: Wreck Racing**
+([game repo](https://github.com/Lpierzina/SpaceWastelandRacer)): rooms, lobbies and live races
+over WebSockets.
+
+- **Quick match** puts you in a public room with whoever is waiting; it starts when everyone is ready.
+- **Private rooms** have a four-character code to share. The host picks the track and starts the race.
+- Up to **8 racers** a room, on any of the 10 tracks, each flying Vex, Nyla, Grokk or K-7.
+- Every game flies its own ship and sends its position 20 times a second; the server starts every
+  race on one shared clock, relays the ships, EMPs and rams between players, and settles the results.
+
+No dependencies, no build: plain Node.js (22 or newer) and the files in this repo.
+
+## Run it
+
+```bash
+node server.mjs
+```
+
+It listens on `$PORT` (default 8080). In the game, open the page with
+`?server=ws://localhost:8080` to use a local server, or set the server address in
+Multiplayer → Server.
+
+- `GET /health` → `{ ok, version, protocol, uptime, rooms, players, racing }`
+- `GET /` → a line of text saying what this is
+- WebSocket on any path → the game protocol, see [docs/PROTOCOL.md](docs/PROTOCOL.md)
+
+Optional: `ALLOWED_ORIGINS=https://spacewastelandracer.shadw.app,http://localhost:5173` refuses
+WebSocket connections from other web pages (connections without an Origin header, such as
+tests and tools, are always allowed).
+
+## Test
+
+```bash
+node --test test/*.test.mjs
+```
+
+The tests cover the WebSocket framing (including a raw socket sending fragmented and unmasked
+frames), the room and race rules on a hand-wound clock, and a whole two-player race through the
+real server.
+
+## Deploy on Shadw
+
+`fluid.json` declares one function, `game`, started with `node server.mjs`, and routes every path
+to it (WebSocket upgrades are passed straight through). There is no `package.json` and no build
+step, so Shadw runs the files as they are.
+
+- **One instance** (`min_instances` = `max_instances` = 1): every room lives in that process's
+  memory, so all players must reach the same one. It stays warm so a race is never cold-started.
+- **`max_concurrency` 1000**: each open WebSocket holds one request slot for as long as it is open.
+- Rooms are in memory: a redeploy ends races in progress and the games return to the menu.
+
+After deploying, check `https://<your-server-host>/health`, then point the game at
+`wss://<your-server-host>` (the game's default is `wss://spacewastersserver.shadw.app`).
+
+## Layout
+
+| file | what |
+|---|---|
+| `server.mjs` | HTTP + WebSocket server, health, heartbeat |
+| `src/ws.mjs` | RFC 6455 WebSocket handshake and framing (text only) |
+| `src/rooms.mjs` | the lobby: players, rooms, the race flow |
+| `src/protocol.mjs` | protocol version, tracks, racers, limits, name cleaning |
+| `docs/PROTOCOL.md` | every message |

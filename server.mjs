@@ -1,0 +1,77 @@
+// SpaceWasters multiplayer server: rooms, lobbies and race relay over WebSockets.
+// No dependencies: run it with `node server.mjs`. Listens on $PORT (Shadw sets it), default 8080.
+import { createServer } from 'node:http';
+import { attachWebSocket } from './src/ws.mjs';
+import { Lobby } from './src/rooms.mjs';
+import { LIMITS, PROTOCOL_VERSION } from './src/protocol.mjs';
+
+export const SERVER_VERSION = '1.0.0';
+
+/**
+ * Build the server (not yet listening). `origins`: allowed browser origins for WebSocket connections
+ * (empty = any). Returns { server, lobby, close }.
+ */
+export function createGameServer({ origins = [], limits = {}, log = console.log } = {}) {
+  const lobby = new Lobby({ limits });
+  const started = Date.now();
+
+  const server = createServer((req, res) => {
+    const path = (req.url || '/').split('?')[0];
+    const headers = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+    if (req.method === 'OPTIONS') { res.writeHead(204, { ...headers, 'Access-Control-Allow-Methods': 'GET' }); return res.end(); }
+    if (path === '/health' || path === '/api/health') {
+      res.writeHead(200, { ...headers, 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true, version: SERVER_VERSION, protocol: PROTOCOL_VERSION, uptime: Math.round((Date.now() - started) / 1000), ...lobby.stats() }));
+    }
+    if (path === '/') {
+      res.writeHead(200, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end(`SpaceWasters multiplayer server ${SERVER_VERSION} (protocol ${PROTOCOL_VERSION}).\nConnect with a WebSocket to this address. Status: /health\n`);
+    }
+    res.writeHead(404, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not found\n');
+  });
+
+  attachWebSocket(server, {
+    maxMessage: LIMITS.messageBytes,
+    accept: req => !origins.length || !req.headers.origin || origins.includes(req.headers.origin),
+    onConnection: conn => {
+      const p = lobby.connect(conn);
+      if (!p) return;
+      conn.on('message', text => lobby.receive(p, text));
+      conn.on('close', () => lobby.disconnect(p));
+    },
+  });
+
+  const tick = setInterval(() => lobby.tick(), 1000 / LIMITS.tickHz);
+  // keep idle connections honest: ping everyone, drop anyone silent for too long
+  const beat = setInterval(() => {
+    const t = Date.now();
+    for (const p of lobby.players.values()) {
+      if (t - p.conn.lastSeen > LIMITS.idleMs) p.conn.close(1001, 'idle');
+      else p.conn.ping?.();
+    }
+  }, 20000);
+  const status = setInterval(() => { const s = lobby.stats(); if (s.players) log(`players ${s.players}, rooms ${s.rooms}, racing ${s.racing}`); }, 60000);
+  tick.unref(); beat.unref(); status.unref();
+
+  const close = () => new Promise(resolve => {
+    clearInterval(tick); clearInterval(beat); clearInterval(status);
+    for (const p of [...lobby.players.values()]) p.conn.close(1001, 'server restarting');
+    // upgraded sockets don't always let server.close() call back, so don't wait on it for long
+    const done = setTimeout(resolve, 300);
+    server.close(() => { clearTimeout(done); resolve(); });
+    server.closeAllConnections?.();
+  });
+
+  return { server, lobby, close };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const port = Number(process.env.PORT) || 8080;
+  const origins = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+  const { server, close } = createGameServer({ origins });
+  server.listen(port, '0.0.0.0', () => console.log(`SpaceWasters server ${SERVER_VERSION} on :${port}${origins.length ? ` (origins: ${origins.join(', ')})` : ''}`));
+  const stop = () => { console.log('shutting down'); close().then(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+}
