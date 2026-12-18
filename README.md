@@ -7,6 +7,9 @@ over WebSockets.
 - **Quick match** puts you in a public room with whoever is waiting; it starts when everyone is ready.
 - **Private rooms** have a four-character code to share. The host picks the track and starts the race.
 - Up to **8 racers** a room, on any of the 10 tracks, each flying Vex, Nyla, Grokk or K-7.
+- **Bots**: the host can fill empty seats with up to 7 AI racers (Easy, Normal or Hard). They give
+  their seats to players who join. The host's game flies them; if the host leaves mid-race, the
+  next host's game takes them over.
 - Every game flies its own ship and sends its position 20 times a second; the server starts every
   race on one shared clock, relays the ships, EMPs and rams between players, and settles the results.
 
@@ -22,7 +25,7 @@ It listens on `$PORT` (default 8080). In the game, open the page with
 `?server=ws://localhost:8080` to use a local server, or set the server address in
 Multiplayer → Server.
 
-- `GET /health` → `{ ok, version, protocol, uptime, rooms, players, racing }`
+- `GET /health` → `{ ok, version, protocol, uptime, rooms, players, racing, bots }`
 - `GET /` → a line of text saying what this is
 - WebSocket on any path → the game protocol, see [docs/PROTOCOL.md](docs/PROTOCOL.md)
 
@@ -37,8 +40,8 @@ node --test test/*.test.mjs
 ```
 
 The tests cover the WebSocket framing (including a raw socket sending fragmented and unmasked
-frames), the room and race rules on a hand-wound clock, and a whole two-player race through the
-real server.
+frames), the room and race rules on a hand-wound clock, bots (seats, relay, finishes, EMPs, the
+host leaving mid-race, version-1 games), and a whole two-player race through the real server.
 
 ## Deploy on Shadw
 
@@ -73,5 +76,5 @@ After deploying, check `https://<your-server-host>/health`, then point the game 
 | `src/ws.mjs` | RFC 6455 WebSocket handshake and framing (text only) |
 | `src/poll.mjs` | HTTP long-polling transport (`POST /poll`) |
 | `src/rooms.mjs` | the lobby: players, rooms, the race flow |
-| `src/protocol.mjs` | protocol version, tracks, racers, limits, name cleaning |
+| `src/protocol.mjs` | protocol version, tracks, racers, the bot roster, limits, name cleaning |
 | `docs/PROTOCOL.md` | every message |

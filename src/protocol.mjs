@@ -1,11 +1,23 @@
 // The wire protocol shared with the game (SpaceWastelandRacer src/net/protocol.ts mirrors these values).
 // Every message is one JSON text frame: { "t": "<type>", ...fields }. See docs/PROTOCOL.md.
 
-/** bumped when a message changes shape; a client on another version is turned away with error "version" */
-export const PROTOCOL_VERSION = 1;
+/** bumped when a message changes shape; a client outside MIN_PROTOCOL_VERSION..PROTOCOL_VERSION is turned away with error "version" */
+export const PROTOCOL_VERSION = 2;
+/** the oldest game still let in: a version-1 game races with everyone (bots look like players to it) but can't fly bots as host */
+export const MIN_PROTOCOL_VERSION = 1;
 
 export const TRACKS = ['track01', 'track02', 'track03', 'track04', 'track05', 'track06', 'track07', 'track08', 'track09', 'track10'];
 export const RACERS = ['vex', 'nyla', 'grokk', 'k7'];
+
+/** bot skill, as the game's own difficulty setting */
+export const BOT_LEVELS = ['easy', 'normal', 'hard'];
+/** bot pilots: wasters from the game's world, each in the ship their people fly */
+export const BOT_ROSTER = [
+  { name: 'Moth', racer: 'vex' }, { name: 'Rivet', racer: 'vex' }, { name: 'Jackal', racer: 'vex' }, { name: 'Sparks', racer: 'vex' }, { name: 'Soot', racer: 'vex' },
+  { name: 'Lancer', racer: 'nyla' }, { name: 'Picket', racer: 'nyla' }, { name: 'Rapier', racer: 'nyla' }, { name: 'Vesper', racer: 'nyla' }, { name: 'Gilt', racer: 'nyla' },
+  { name: 'Anvil', racer: 'grokk' }, { name: 'Ironjaw', racer: 'grokk' }, { name: 'Slag', racer: 'grokk' }, { name: 'Kettle', racer: 'grokk' }, { name: 'Girder', racer: 'grokk' },
+  { name: 'Nine', racer: 'k7' }, { name: 'Twelve', racer: 'k7' }, { name: 'Lyre', racer: 'k7' }, { name: 'Cantor', racer: 'k7' }, { name: 'Hush', racer: 'k7' },
+];
 
 export const LIMITS = {
   /** players in one room */
@@ -22,8 +34,10 @@ export const LIMITS = {
   nameLength: 16,
   /** seconds from the start command to GO */
   countdownMs: 5000,
-  /** after the first finisher, the others have this long before the race is called */
+  /** after the first player (not bot) finishes, the others have this long before the race is called */
   finishWindowMs: 45000,
+  /** once every player has finished, bots still flying get this long to cross the line */
+  botGraceMs: 10000,
   /** a race is called after this long whatever happens (a stuck client cannot hold a room forever) */
   raceMaxMs: 15 * 60 * 1000,
   /** ship-state relay rate */

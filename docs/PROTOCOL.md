@@ -1,4 +1,4 @@
-# SpaceWasters multiplayer protocol (version 1)
+# SpaceWasters multiplayer protocol (version 2)
 
 One connection per player: a WebSocket, or HTTP long-polling where WebSockets can't get through
 (see [HTTP long-polling](#http-long-polling)). Every message is JSON `{ "t": "<type>", ...fields }`,
@@ -7,16 +7,21 @@ Times called `s`, `startAt` are **server clock** milliseconds (Unix epoch); race
 
 The server is a **relay**, not a referee. Each game simulates its own ship and reports it;
 the server runs rooms, starts every race on one shared clock, forwards ship states and
-effects, and settles results.
+effects, and settles results. **Bots** are flown the same way, by the host's game
+(see [Bots](#bots)).
+
+Version 2 added bots. The server still lets version-1 games in: they race with everyone and see
+bots as ordinary players, but a version-1 game never hosts bots.
 
 ## Connecting
 
 | Client sends | Server replies |
 |---|---|
-| `{ t:"hello", v:1, name:"Ana", racer:"nyla" }` | `{ t:"welcome", id:"p1", name, v:1, s, tracks:[…], racers:[…], roomSize:8 }` |
+| `{ t:"hello", v:2, name:"Ana", racer:"nyla" }` | `{ t:"welcome", id:"p1", name, v:2, s, tracks:[…], racers:[…], roomSize:8 }` |
 | `{ t:"ping", c:<client ms> }` | `{ t:"pong", c, s }` |
 
-`hello` must come first. A different `v` gets `error{code:"version"}` and the socket is closed.
+`hello` must come first. `v` is 1 or 2 (`welcome` echoes it); any other `v` gets
+`error{code:"version"}` and the socket is closed.
 Clients estimate the clock offset from `ping`/`pong`: `offset ≈ s − (c + rtt/2)`.
 
 ## HTTP long-polling
@@ -49,25 +54,58 @@ numbered `n` from 1 in each direction.
 | `{ t:"join", code:"K7QX" }` | Joins a room by its four-character code (lobby only). |
 | `{ t:"leave" }` | Leaves; replies `{ t:"room", room:null }`. |
 | `{ t:"set", name?, racer?, ready? }` | Changes your name, racer (`vex` `nyla` `grokk` `k7`) or ready flag (lobby only for racer and ready). |
-| `{ t:"config", track:"track05" }` | Host only: picks the track (`track01` … `track10`). |
+| `{ t:"config", track?, bots?, botLevel? }` | Host only: the track (`track01` … `track10`), how many bots (0–7) and their skill (`easy` `normal` `hard`). Any of the three. |
 | `{ t:"start" }` | Host only: starts the race once everyone else is ready. |
 
 After any change everyone in the room gets the room as it now is:
 
 ```json
 { "t": "room", "room": { "code": "K7QX", "public": false, "host": "p1", "phase": "lobby",
-  "track": "track05", "race": 0,
-  "players": [ { "id": "p1", "name": "Ana", "racer": "nyla", "slot": 0, "ready": false } ] } }
+  "track": "track05", "race": 0, "bots": 1, "botLevel": "normal",
+  "players": [ { "id": "p1", "name": "Ana", "racer": "nyla", "slot": 0, "ready": false },
+               { "id": "b1", "name": "Anvil", "racer": "grokk", "slot": 1, "ready": true, "bot": true } ] } }
 ```
 
 `slot` (0–7) is stable while you stay in the room; games use it for your ship colour.
-When a player goes, the others get `{ t:"left", id }`. If the host goes, the lowest slot becomes host.
+When a player goes, the others get `{ t:"left", id }`. If the host goes, the next host is the lowest
+slot among version-2 games (then among the rest).
 A **public** room starts on its own once two or more players are all ready.
+
+## Bots
+
+The host asks for bots with `config` (`bots`: how many, `botLevel`: how well they fly). Bots fill
+the room's empty seats:
+
+- In `room.players` a bot has `bot:true`, an id starting `b`, and is always `ready`. `room.bots` and
+  `room.botLevel` are what the host asked for.
+- Names and ships come from a roster of the game's wasters (Rivet, Lancer, Anvil, Lyre, …), in
+  whichever ship the room has fewest of.
+- A player joining a room whose seats are full of bots takes a bot's seat. When a player leaves, a
+  bot comes back.
+- Bots never count as players for starting: they are always ready, and a public room still needs
+  two players to start by itself. A host on their own can start a race against bots.
+- A version-1 host gets no bots.
+
+**The host's game flies the bots.** It reports them with its own ship, sends their finishes and
+their EMPs, and applies EMPs that hit them:
+
+| Host sends | What happens |
+|---|---|
+| `{ t:"state", race, k, d, bots:[ { id, d }, … ] }` | Each bot's `d` is relayed like a player's (same fields). Other games' `bots` are ignored. |
+| `{ t:"finish", race, time, as:"b1" }` | Bot `b1` crossed the line. |
+| `{ t:"fx", kind, to:[ids…], as:"b1" }` | An effect from bot `b1`: the named players get `from:"b1"`. |
+
+A player's `fx` naming a bot is passed to the host with `to` set to that bot:
+`{ t:"fx", kind, from, a, b, to:"b1" }`. The host doesn't get its own bots' states back in `states`.
+
+If the host leaves mid-race, the next host's game takes the bots over from where they were (they
+are already in its race as other players' ships). If no version-2 game is left, the bots retire:
+everyone gets `{ t:"left", id }` for each.
 
 ## A race
 
 1. Server → all: `{ t:"start", race:<n>, track, startAt, s, grid:[ids…], room }`.
-   `grid` is the starting order (front first). GO is at `startAt` on the server clock
+   `grid` is the starting order (front first), bots included. GO is at `startAt` on the server clock
    (5 seconds after `s`); games run their own countdown to it.
 2. Client → server, about 15–20 times a second:
    `{ t:"state", race:<n>, k:<seq>, d:{ p, x, y, yw, pt, v, l, h, f } }`
@@ -92,13 +130,14 @@ A **public** room starts on its own once two or more players are all ready.
    ships next to its own and shoves only its own ship. `ram` (with `a`/`b` a direction) is relayed
    for games that want to send it.
 4. Crossing the line: `{ t:"finish", race, time:<seconds> }` → all get
-   `{ t:"finished", id, time, place }` (`place` = order of arrival so far).
+   `{ t:"finished", id, time, place }` (`place` = order of arrival so far, bots included).
    The server keeps `time` within a couple of seconds of its own clock.
-5. The race is called when everyone still connected has finished, 45 s after the first finisher,
+5. The race is called when everyone still connected has finished (bots still flying then get
+   10 s more), 45 s after the first **player** finishes (a bot finishing first starts no clock),
    or after 15 minutes. All get
-   `{ t:"results", race, track, results:[ { id, name, racer, place, time|null } ] }`
-   (unfinished players ranked by progress, `time:null`) and then a `room` in phase `lobby`
-   with everyone's ready flag cleared.
+   `{ t:"results", race, track, results:[ { id, name, racer, place, time|null, bot? } ] }`
+   (unfinished racers ranked by progress, `time:null`; bots marked `bot:true`) and then a `room`
+   in phase `lobby` with everyone's ready flag cleared.
 
 Joining is only possible in the lobby. A player who drops mid-race is removed and no longer
 holds the race up.
@@ -110,16 +149,16 @@ holds the race up.
 | code | when |
 |---|---|
 | `hello` | anything but `hello`/`ping` before `hello` |
-| `version` | protocol mismatch (the socket closes) |
-| `bad` | not JSON, no type, unknown type or track |
+| `version` | protocol version outside 1–2 (the socket closes) |
+| `bad` | not JSON, no type, unknown type, track, bot count or bot skill |
 | `noroom` | unknown code, or not in a room |
 | `roomfull`, `racing` | can't join that room now |
-| `host`, `notready` | only the host may do that, or someone isn't ready |
+| `host`, `notready` | only the host may do that, or a player isn't ready |
 | `busy`, `full` | the server is out of rooms or connections |
 | `rate` | more than 60 messages a second (keep it up and the socket closes) |
 
 ## Limits
 
-8 players a room, 500 rooms, 2000 connections, 16 KB a message, 60 messages a second,
+8 racers a room (players and bots), 500 rooms, 2000 connections, 16 KB a message, 60 messages a second,
 names of up to 16 letters, digits, spaces and `. _ -`. Text frames only. The server pings every
 20 seconds and drops a connection that has been silent for 60.
