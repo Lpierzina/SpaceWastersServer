@@ -6,7 +6,7 @@ import { createPolling } from './src/poll.mjs';
 import { Lobby } from './src/rooms.mjs';
 import { LIMITS, PROTOCOL_VERSION } from './src/protocol.mjs';
 
-export const SERVER_VERSION = '1.1.0';
+export const SERVER_VERSION = '1.2.0';
 
 /**
  * Build the server (not yet listening). `origins`: allowed browser origins for WebSocket connections
