@@ -15,6 +15,9 @@ bots as ordinary players, but a version-1 game never hosts bots.
 
 Server 1.3.0 added two racers (`bomber`, `junky`) and the [Grand Prix](#grand-prix) without a new
 version: a game that knows them says `gp:true` in `hello`, and the server answers with the rules.
+Server 1.4.0 added to those rules: tricks, a second and a third flashiest driver, points for the
+fastest lap, and a bonus for the last in the standings. An older game plays on without knowing about
+them: it sends no tricks and no laps, and is still paid what it earns otherwise.
 Games that don't say it still race with everyone; they can't be in a Grand Prix room, and as hosts
 they get no bots in the two new ships.
 
@@ -159,8 +162,11 @@ Five races with the same racers, players and bots. Nobody can join once it has s
 keeps the points, the credits and the parts; `src/grandprix.mjs` has the numbers, and `welcome.gp`
 sends them:
 
-`{ races:5, points:[25,18,…], prizes:[1500,1000,500], prices:{ engine:[…10], thrusters, armor, boost, nanites },
-flash:{ near:100, chain:200, pass:200, blown:500, wreck:1000 }, flashMax:{…}, flashiest:2000 }`
+`{ races:5, points:[25,18,…], lapPoints:3, prizes:[1500,1000,500], underdog:1000,
+prices:{ engine:[…10], thrusters, armor, boost, nanites },
+flash:{ near:100, chain:200, trick:50, pass:200, blown:500, wreck:1000 }, flashMax:{…}, stars:[3500,1500,500], flashiest:3500 }`
+
+(`flashiest` is the first of `stars`, for games from before 1.4.0.)
 
 In a Grand Prix room, `room.gp` (also in `start.room`) is
 
@@ -176,8 +182,17 @@ and so on, then the last race's result. `money` is what is left to spend, `flash
 earned, `places` the place in each race (0: not classified). `bot` and `gone` (left the room: at the
 foot of the table, points kept) are there when true. `room.track` is the track of the next race.
 
-**Points** are for finishing places and nothing else. A racer still flying when the race is called has a place if they
-had flown 90% of the finishers' distance; otherwise no points and no podium money.
+**Points** are for finishing places, and `lapPoints` for the fastest lap of the race, wherever its driver
+finished (level: whoever finished ahead). A racer still flying when the race is called has a place if they
+had flown 90% of the finishers' distance; otherwise no points for the place and no podium money.
+
+Each game times the laps of the ships it flies, and says so as each one ends (the last before `finish`):
+
+`{ t:"lap", race, time:<seconds>, as?, part? }`
+
+`as` is a bot, from the host. `part:true`: a bot taken over in the middle of the lap, which doesn't count.
+A lap can't be more than 2 seconds quicker than the time since the racer's last one on the server's clock, nor
+shorter than 10 seconds.
 
 **Credits** are for flash, as each game reports it for the ships it flies, while racing:
 
@@ -187,17 +202,19 @@ had flown 90% of the finishers' distance; otherwise no points and no podium mone
 |---|---|---|
 | `near` | a near miss | 200 |
 | `chain` | the third or later near miss in a row | 200 |
+| `trick` | a trick: the spin on Reserves during a near miss's burst of speed | 200 |
 | `pass` | passed a rival (once for each rival and lap) | 80 |
 | `blown` | blew up; `by`: the id of whoever caused it | 3 |
 
 Whoever `by` names is paid for a `wreck` (20 a race) and, if a player, gets
-`{ t:"flash", race, k:"wreck", who }`. A game can't claim a wreck itself. `as` is a bot, from the host. The racer with
-the most flash in a race gets `flashiest` on top (level: whoever finished ahead), and the first three get
-`prizes`.
+`{ t:"flash", race, k:"wreck", who }`. A game can't claim a wreck itself. `as` is a bot, from the host. The three
+racers with the most flash in a race get `stars` on top (level: whoever finished ahead), and the first three home get
+`prizes`. Whoever has the fewest points in the standings after the race, of those still in the room, gets `underdog`.
 
 After each race `results` has a `gp` (like `room.gp`, plus `final`: that was the last race), and each
-result has `points`, `prize`, `flash` (the flashiest driver's bonus in it), `moves` (how many of each) and
-`flashiest:true` for that driver.
+result has `points` (with the fastest lap's), `prize`, `flash` (with the flashiest drivers' bonuses) and `moves` (how
+many of each). Those they apply to also have `star` (1, 2 or 3 of the flashiest; the first has `flashiest:true` too,
+for older games), `lap` (their quickest, in seconds), `fastest:true` and `underdog` (the credits).
 
 Then the room is in phase `shop`. `{ t:"buy", part }` buys the next mark of `engine`, `thrusters`,
 `armor`, `boost` or `nanites`, and everyone gets the room. Games fit `marks` to every ship in the

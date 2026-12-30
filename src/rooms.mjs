@@ -114,6 +114,7 @@ export class Lobby {
       case 'state': return this.state(p, m);
       case 'fx': return this.fx(p, m);
       case 'flash': return this.flash(p, m);
+      case 'lap': return this.lap(p, m);
       case 'finish': return this.finish(p, m);
       default: return this.error(p, 'bad', `Unknown message "${String(m.t).slice(0, 20)}".`);
     }
@@ -399,7 +400,7 @@ export class Lobby {
       const j = Math.floor(this.random() * (i + 1));
       [grid[i], grid[j]] = [grid[j], grid[i]];
     }
-    for (const o of this.racers(room)) Object.assign(o, { state: null, stateFresh: false, finished: false, finishTime: null, progress: 0, flown: 0, moves: noMoves() });
+    for (const o of this.racers(room)) Object.assign(o, { state: null, stateFresh: false, finished: false, finishTime: null, progress: 0, flown: 0, moves: noMoves(), lapAt: room.startAt, bestLap: null });
     const msg = { t: 'start', race: room.race, track: this.trackOf(room), startAt: room.startAt, s: t, grid, room: this.roomView(room) };
     for (const o of room.players.values()) this.send(o, msg);
   }
@@ -469,6 +470,25 @@ export class Lobby {
     if (by && by !== who && addMove(by.moves, 'wreck') && !by.bot) this.send(by, { t: 'flash', race: room.race, k: 'wreck', who: who.id });
   }
 
+  /** Grand Prix: a sender's ship, or a bot they fly, has finished a lap in `time` seconds (the race's fastest scores) */
+  lap(p, m) {
+    const room = p.room;
+    if (!room || !room.gp || room.phase !== 'racing' || m.race !== room.race) return;
+    let who = p;
+    if (m.as !== undefined) {
+      if (room.host !== p.id) return;
+      who = room.bots.get(m.as);
+      if (!who) return;
+    }
+    if (who.finished) return;
+    // the game's own clock again, within reason: about as long as it has been since the last one, and no lap is this short
+    const t = this.now(), since = (t - who.lapAt) / 1000, time = Math.max(num(m.time, since), since - 2);
+    if (since < this.limits.minLap || time < this.limits.minLap) return;
+    who.lapAt = t;
+    // (`part`: a bot taken over in the middle of a lap; the new host can't say how long the whole of it took)
+    if (m.part !== true) who.bestLap = Math.min(who.bestLap ?? Infinity, time);
+  }
+
   finish(p, m) {
     const room = p.room;
     if (!room || room.phase !== 'racing' || m.race !== room.race) return;
@@ -519,7 +539,7 @@ export class Lobby {
     }));
     const track = this.trackOf(room), gp = room.gp;
     // a Grand Prix: points and money, then the shop, until the last race is done
-    if (gp) { const at = new Map(list.map(o => [o.id, o.finished ? o.flown : o.progress])); gp.award(results, id => at.get(id) ?? 0, id => list.find(o => o.id === id)?.moves); }
+    if (gp) { const at = new Map(list.map(o => [o.id, o.finished ? o.flown : o.progress])); gp.award(results, id => at.get(id) ?? 0, id => list.find(o => o.id === id)?.moves, id => list.find(o => o.id === id)?.bestLap); }
     const msg = { t: 'results', race: room.race, track, results, ...(gp ? { gp: { ...gp.view(), final: gp.over } } : {}) };
     room.phase = gp && !gp.over ? 'shop' : 'lobby';
     if (room.phase === 'shop') { gp.botsShop(this.random); room.shopEndsAt = this.now() + this.limits.shopMs; }

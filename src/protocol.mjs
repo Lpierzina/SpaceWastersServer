@@ -46,6 +46,8 @@ export const LIMITS = {
   shopMs: 75000,
   /** a race is called after this long whatever happens (a stuck client cannot hold a room forever) */
   raceMaxMs: 15 * 60 * 1000,
+  /** no lap of any track is this short, in seconds (a Grand Prix's fastest lap scores) */
+  minLap: 10,
   /** ship-state relay rate */
   tickHz: 20,
   /** a connection that has said nothing (not even a pong) for this long is dropped */

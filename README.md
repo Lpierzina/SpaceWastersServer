@@ -9,9 +9,9 @@ over WebSockets.
 - Up to **8 racers** a room, on any of the 10 tracks, each flying Vex, Nyla, Grokk, K-7,
   Asteroid Bomber or Boost Junky. Every ship is stock.
 - **Grand Prix**: the host can make it five races with the same racers, on tracks they pick. Finishing
-  places score Formula 1 points (25-18-15-12-10-8-6-4). Flashy flying earns credits: near misses,
-  overtakes, blowing up, wrecking a rival, the most for the flashiest driver of each race, with a
-  bonus for the podium. Between races the credits buy parts. After the fifth race everything resets.
+  places score Formula 1 points (25-18-15-12-10-8-6-4), and the fastest lap of a race 3 more. Flashy
+  flying earns credits: near misses, tricks, overtakes, blowing up, wrecking a rival, with bonuses for
+  the three flashiest drivers of each race, for the podium, and for whoever is last in the standings. Between races the credits buy parts. After the fifth race everything resets.
 - **Bots**: the host can fill empty seats with up to 7 AI racers (Easy, Normal or Hard). They give
   their seats to players who join. The host's game flies them; if the host leaves mid-race, the
   next host's game takes them over.

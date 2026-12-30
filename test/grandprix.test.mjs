@@ -84,12 +84,14 @@ test('bombs are relayed with where they were dropped, and so is word that one hi
   assert.deepEqual(a.last('fx'), { t: 'fx', kind: 'bombhit', from: b.id, a: 0, b: 0 });
 });
 
-test('the rules: F1 points, money mostly for flash with some for the podium, and the prices of the game\'s Garage', () => {
+test('the rules: F1 points, money mostly for flash with some for the podium and the last in the standings, and the prices of the game\'s Garage', () => {
   assert.deepEqual(GP.points, [25, 18, 15, 12, 10, 8, 6, 4, 2, 1]);
   assert.equal(GP.races, 5);
   assert.deepEqual(GP.prizes, [1500, 1000, 500]);
-  assert.deepEqual(GP.flash, { near: 100, chain: 200, pass: 200, blown: 500, wreck: 1000 });
-  assert.ok(GP.flashiest > GP.prizes[0]); // the flashiest driver earns more than the winner
+  assert.deepEqual(GP.flash, { near: 100, chain: 200, trick: 50, pass: 200, blown: 500, wreck: 1000 });
+  assert.deepEqual([GP.stars, GP.lapPoints, GP.underdog], [[3500, 1500, 500], 3, 1000]);
+  assert.ok(GP.stars[0] > GP.prizes[0]); // the flashiest driver earns more than the winner
+  assert.equal(GP_RULES.flashiest, 3500); // (what games from before 1.44.0 read)
   assert.deepEqual(PARTS, ['engine', 'thrusters', 'armor', 'boost', 'nanites']);
   assert.ok(PARTS.every(c => PRICES[c].length === PART_MARKS));
   // SpaceWastelandRacer src/data/parts.ts: Mk I, II and X
@@ -129,10 +131,11 @@ test('five races: points and money add up, the same racers fly them all, and at 
   assert.equal(a.last('start').track, tracks[0]);
   fly([a.id, bot, b.id, c.id], {}, { [a.id]: ['chain', 14], [bot]: ['pass', 5], [c.id]: ['near', 7] });
   let res = c.last('results');
-  assert.deepEqual(res.results.map(r => [r.id, r.points, r.prize, r.flash]), [[a.id, 25, 1500, 2800 + 2000], [bot, 18, 1000, 1000], [b.id, 15, 500, 0], [c.id, 12, 0, 700]]);
+  assert.deepEqual(res.results.map(r => [r.id, r.points, r.prize, r.flash]), [[a.id, 25, 1500, 2800 + 3500], [bot, 18, 1000, 1000 + 1500], [b.id, 15, 500, 0], [c.id, 12, 0, 700 + 500]]);
+  assert.deepEqual(res.results.map(r => [r.star, r.underdog]), [[1, undefined], [2, undefined], [undefined, undefined], [3, 1000]]);
   assert.equal(res.track, tracks[0]);
   assert.equal(res.gp.final, false);
-  assert.deepEqual(res.gp.table.map(r => [r.id, r.points, r.money, r.places]), [[a.id, 25, 6300, [1]], [bot, 18, 2000, [2]], [b.id, 15, 500, [3]], [c.id, 12, 700, [4]]]);
+  assert.deepEqual(res.gp.table.map(r => [r.id, r.points, r.money, r.places]), [[a.id, 25, 7800, [1]], [bot, 18, 3500, [2]], [b.id, 15, 500, [3]], [c.id, 12, 2200, [4]]]);
   // the shop: next track up, the bot has spent its money already
   let room = a.room();
   assert.equal(room.phase, 'shop');
@@ -142,7 +145,8 @@ test('five races: points and money add up, the same racers fly them all, and at 
   assert.equal(lobby.stats().grandsPrix, 1);
   a.say({ t: 'buy', part: 'engine' }); a.say({ t: 'buy', part: 'engine' });
   assert.deepEqual(row(b.room().gp, a.id).marks, { engine: 2, thrusters: 0, armor: 0, boost: 0, nanites: 0 });
-  assert.equal(row(b.room().gp, a.id).money, 6300 - 1400 - 2400);
+  assert.equal(row(b.room().gp, a.id).money, 7800 - 1400 - 2400);
+  a.p.room.gp.rows.get(a.id).money = 100;
   a.say({ t: 'buy', part: 'engine' }); assert.equal(a.last('error').code, 'money');
   a.say({ t: 'buy', part: 'lasers' }); assert.equal(a.last('error').code, 'bad');
   // the same racers: nobody joins, nobody changes ship
@@ -271,18 +275,18 @@ test('flash: what each move pays, how many count, and that it buys parts but sco
   for (let i = 0; i < 5; i++) addMove(m, 'blown');
   assert.equal(m.blown, 3); // crashing on purpose stops paying
   assert.equal(addMove(m, 'constructor'), false); assert.equal(addMove(m, 'loops'), false);
-  addMove(m, 'near'); addMove(m, 'chain'); addMove(m, 'pass'); addMove(m, 'wreck');
-  assert.equal(flashOf(m), 1500 + 100 + 200 + 200 + 1000); assert.equal(flashOf(undefined), 0);
+  addMove(m, 'near'); addMove(m, 'chain'); addMove(m, 'trick'); addMove(m, 'pass'); addMove(m, 'wreck');
+  assert.equal(flashOf(m), 1500 + 100 + 200 + 50 + 200 + 1000); assert.equal(flashOf(undefined), 0);
   const s = new Series(['track01'], ['a', 'b', 'c'].map((id, slot) => ({ id, name: id, racer: 'vex', slot })));
   const flown = { a: 100, b: 100, c: 50 }, moves = { a: { near: 8 }, b: { near: 10, pass: 9 }, c: { near: 20, chain: 4 } };
   const results = [{ id: 'a', place: 1, time: 60 }, { id: 'b', place: 2, time: 61 }, { id: 'c', place: 3, time: null }];
   s.award(results, id => flown[id], id => moves[id]);
-  // level on 2800, so the award goes to the one who finished ahead; not getting home costs the points and the podium's money, not the flash
-  assert.deepEqual(results.map(r => [r.id, r.points, r.prize, r.flash, !!r.flashiest]), [['a', 25, 1500, 800, false], ['b', 18, 1000, 2800 + 2000, true], ['c', 0, 0, 2800, false]]);
-  assert.deepEqual(s.view().table.map(r => [r.id, r.points, r.money, r.flash]), [['a', 25, 2300, 800], ['b', 18, 5800, 4800], ['c', 0, 2800, 2800]]);
+  // level on 2800, so the first award goes to the one who finished ahead; not getting home costs the points and the podium's money, not the flash
+  assert.deepEqual(results.map(r => [r.id, r.points, r.prize, r.flash, r.star, !!r.flashiest]), [['a', 25, 1500, 800 + 500, 3, false], ['b', 18, 1000, 2800 + 3500, 1, true], ['c', 0, 0, 2800 + 1500, 2, false]]);
+  assert.deepEqual(s.view().table.map(r => [r.id, r.points, r.money, r.flash]), [['a', 25, 2800, 1300], ['b', 18, 7300, 6300], ['c', 0, 5300, 4300]]); // (c is last: ₡1,000 more, and it isn't flash)
   // a race with no flash in it has no flashiest driver
   const dull = [{ id: 'a', place: 1, time: 60 }];
-  s.award(dull, () => 100); assert.equal(dull[0].flashiest, undefined); assert.equal(dull[0].flash, 0);
+  s.award(dull, () => 100); assert.equal(dull[0].flashiest, undefined); assert.equal(dull[0].star, undefined); assert.equal(dull[0].flash, 0);
 });
 
 test('flash comes from each game for the ships it flies, and a wreck is credited to whoever caused it', () => {
@@ -291,7 +295,7 @@ test('flash comes from each game for the ships it flies, and a wreck is credited
   a.say({ t: 'start' });
   a.say({ t: 'flash', race: 1, k: 'near' }); // not under way yet
   clock.add(3000); lobby.tick(); clock.add(60_000);
-  for (const k of ['near', 'near', 'chain', 'pass']) a.say({ t: 'flash', race: 1, k });
+  for (const k of ['near', 'near', 'chain', 'trick', 'trick', 'pass']) a.say({ t: 'flash', race: 1, k });
   a.say({ t: 'flash', race: 1, k: 'pass', as: bot });
   b.say({ t: 'flash', race: 1, k: 'pass', as: bot }); // only the host flies the bots
   b.say({ t: 'flash', race: 1, k: 'wreck' });         // you can't claim a wreck
@@ -304,12 +308,60 @@ test('flash comes from each game for the ships it flies, and a wreck is credited
   for (const [o, as] of [[b], [a, bot], [a]]) o.say({ t: 'finish', race: 1, time: 60, as });
   const res = a.last('results');
   const by = id => res.results.find(r => r.id === id);
-  assert.deepEqual(by(a.id).moves, { near: 2, chain: 1, pass: 1, blown: 0, wreck: 1 });
-  assert.equal(by(a.id).flash, 200 + 200 + 200 + 1000 + 2000); assert.equal(by(a.id).flashiest, true);
-  assert.deepEqual(by(b.id).moves, { near: 0, chain: 0, pass: 0, blown: 3, wreck: 0 }); assert.equal(by(b.id).flash, 1500);
-  assert.deepEqual(by(bot).moves, { near: 0, chain: 0, pass: 1, blown: 0, wreck: 1 });
+  assert.deepEqual(by(a.id).moves, { near: 2, chain: 1, trick: 2, pass: 1, blown: 0, wreck: 1 });
+  assert.equal(by(a.id).flash, 200 + 200 + 100 + 200 + 1000 + 3500); assert.equal(by(a.id).flashiest, true);
+  assert.deepEqual(by(b.id).moves, { near: 0, chain: 0, trick: 0, pass: 0, blown: 3, wreck: 0 }); assert.equal(by(b.id).flash, 1500 + 1500);
+  assert.deepEqual(by(bot).moves, { near: 0, chain: 0, trick: 0, pass: 1, blown: 0, wreck: 1 });
   assert.deepEqual(res.gp.table.map(r => [r.id, r.points, r.flash]).sort(), res.results.map(r => [r.id, r.points, r.flash]).sort());
   // the next race starts from nothing
   a.say({ t: 'set', ready: true }); b.say({ t: 'set', ready: true });
   assert.deepEqual(a.p.moves, noMoves());
+});
+
+test('the fastest lap of a race scores 3 points, wherever they finished; level, whoever finished ahead', () => {
+  const s = new Series(['track01', 'track02', 'track03'], ['a', 'b', 'c'].map((id, slot) => ({ id, name: id, racer: 'vex', slot })));
+  const race = (laps, times = [60, 61, null]) => {
+    const results = ['a', 'b', 'c'].map((id, i) => ({ id, place: i + 1, time: times[i] }));
+    s.award(results, id => (id === 'c' ? 50 : 100), () => null, id => laps[id]);
+    return results.map(r => [r.points, r.lap, !!r.fastest]);
+  };
+  // c never got home (no points for the place), but had flown the quickest lap
+  assert.deepEqual(race({ a: 31.2, b: 30.9, c: 30.1 }), [[25, 31.2, false], [18, 30.9, false], [3, 30.1, true]]);
+  assert.deepEqual(race({ a: 31, b: 30, c: 30 }), [[25, 31, false], [21, 30, true], [0, 30, false]]);
+  assert.deepEqual(race({ a: null }), [[25, undefined, false], [18, undefined, false], [0, undefined, false]]);
+  assert.deepEqual(s.table().map(r => [r.id, r.points]), [['a', 75], ['b', 57], ['c', 3]]);
+});
+
+test('the underdog bonus goes to the lowest total, not to whoever was last in the race, and never to someone who left', () => {
+  const s = new Series(['track01', 'track02', 'track03'], ['a', 'b', 'c'].map((id, slot) => ({ id, name: id, racer: 'vex', slot })));
+  const race = (...order) => { const results = order.map((id, i) => ({ id, place: i + 1, time: 60 + i })); s.award(results, () => 100); return results.filter(r => r.underdog).map(r => [r.id, r.underdog]); };
+  assert.deepEqual(race('a', 'b', 'c'), [['c', 1000]]);
+  assert.deepEqual(race('c', 'b', 'a'), [['b', 1000]]); // 43, 36, 40: b was second twice, and has the fewest
+  assert.equal(s.rows.get('b').money, 1000 + 1000 + 1000); assert.equal(s.rows.get('b').flash, 0);
+  s.retire('b');
+  assert.deepEqual(race('a', 'c'), [['c', 1000]]); // 68 and 58; b, with 36, has gone
+  s.retire('a'); assert.deepEqual(race('c'), []); // on their own there is nobody to be behind
+});
+
+test('laps come from each game for the ships it flies, and have to fit the clock', () => {
+  const { a, b, clock, lobby } = gpRoom(['Ana', 'Bo'], { bots: 1 });
+  const bot = a.room().players.find(o => o.bot).id, lap = (o, time, more = {}) => o.say({ t: 'lap', race: 1, time, ...more });
+  a.say({ t: 'start' });
+  lap(a, 20); // not under way yet
+  clock.add(3000); lobby.tick();
+  clock.add(40_000); lap(a, 40.4); lap(a, 1); lap(b, 40.9); lap(b, 40.1, { as: bot }); lap(a, 41, { as: bot });
+  // 30 s later: a lap can't have been much shorter than that, or than any lap can be; and one it only flew part of doesn't count
+  clock.add(30_000); lap(b, 3); lap(a, 29.8); lap(a, 16, { as: bot, part: true }); lap(a, 'quick'); lap(b, 29, { race: 9 });
+  clock.add(1_000);
+  for (const [o, as] of [[a], [b], [a, bot]]) o.say({ t: 'finish', race: 1, time: 71, as });
+  const res = a.last('results').results, by = id => res.find(r => r.id === id);
+  assert.deepEqual([a.id, b.id, bot].map(id => by(id).lap), [29.8, 28, 41]);
+  assert.deepEqual(res.filter(r => r.fastest).map(r => [r.id, r.points]), [[b.id, 18 + 3]]);
+  assert.equal(a.last('error'), undefined);
+  // the next race starts its laps from nothing
+  a.say({ t: 'set', ready: true }); b.say({ t: 'set', ready: true });
+  assert.equal(a.p.bestLap, null);
+  // a single race doesn't time laps
+  const { a: x } = gpRoom(['Cy']); x.say({ t: 'config', format: 'race' }); x.say({ t: 'start' }); x.p.room.phase = 'racing';
+  x.say({ t: 'lap', race: 1, time: 40 }); assert.equal(x.last('error'), undefined); assert.equal(x.p.bestLap, null);
 });
