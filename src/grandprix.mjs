@@ -1,6 +1,6 @@
-// A Grand Prix: five races with the same racers. Finishing places score points, as in Formula 1, and nothing else does.
-// Money is for flashy flying (near misses, overtakes, blowing up, wrecking a rival), with something extra for the podium;
-// between the races it buys parts for your ship. When the last race is over it all goes: the next Grand Prix
+// A Grand Prix: five races with the same racers. Finishing places score points, as in Formula 1, and so does the fastest
+// lap of a race; nothing else does. Money is for flashy flying (near misses, tricks, overtakes, blowing up, wrecking a
+// rival), with something extra for the flashiest three, for the podium, and for whoever is last in the standings; between the races it buys parts for your ship. When the last race is over it all goes: the next Grand Prix
 // starts from nothing. The rules only: rooms.mjs runs the races and the clock.
 //
 // Money and parts are kept here, not in the games, so everyone sees the same ones. Each game works out what the parts
@@ -11,18 +11,22 @@ export const GP = {
   races: 5,
   /** points for 1st, 2nd, … : Formula 1's (a room holds 8, so the last two aren't reached) */
   points: [25, 18, 15, 12, 10, 8, 6, 4, 2, 1],
+  /** and on top, for the fastest lap of the race, wherever they finished */
+  lapPoints: 3,
   /**
    * Flash: money for a move, as each game reports those of the ships it flies. A near miss (`chain`: from the third in a
-   * row), passing a rival (once each per lap), blowing up, and wrecking a rival (theirs says who did it). A race of the AI
-   * pilots makes about 3500 a racer and 5000 or more for the flashiest. It buys parts; it scores no points.
+   * row), a trick (the spin on Reserves after one), passing a rival (once each per lap), blowing up, and wrecking a rival
+   * (theirs says who did it). It buys parts; it scores no points.
    */
-  flash: { near: 100, chain: 200, pass: 200, blown: 500, wreck: 1000 },
+  flash: { near: 100, chain: 200, trick: 50, pass: 200, blown: 500, wreck: 1000 },
   /** the most of each that pay in a race: blowing up costs time, but mustn't be a living; the rest only stop nonsense */
-  flashMax: { near: 200, chain: 200, pass: 80, blown: 3, wreck: 20 },
-  /** and on top, for the flashiest driver of the race: more than for winning it */
-  flashiest: 2000,
+  flashMax: { near: 200, chain: 200, trick: 200, pass: 80, blown: 3, wreck: 20 },
+  /** and on top, for the race's flashiest driver, the second and the third: more for the first than for winning it */
+  stars: [3500, 1500, 500],
   /** the podium's extra money: 1st, 2nd, 3rd */
   prizes: [1500, 1000, 500],
+  /** for whoever has the fewest points in the standings once a race is counted in */
+  underdog: 1000,
   /** a racer still out on the track when the race is called has a place (its points and prize) if they had flown this much of it (as in Formula 1) */
   classified: 0.9,
 };
@@ -42,7 +46,10 @@ const BOT_TASTE = { engine: 4, thrusters: 2, armor: 2, boost: 3, nanites: 1 };
 
 /** the rules, as a game needs them to show them (sent with `welcome`) */
 export const GP_RULES = {
-  races: GP.races, points: GP.points, prizes: GP.prizes, prices: PRICES, flash: GP.flash, flashMax: GP.flashMax, flashiest: GP.flashiest,
+  races: GP.races, points: GP.points, prizes: GP.prizes, prices: PRICES, flash: GP.flash, flashMax: GP.flashMax,
+  stars: GP.stars, lapPoints: GP.lapPoints, underdog: GP.underdog,
+  /** for games from before `stars`: what the flashiest gets */
+  flashiest: GP.stars[0],
 };
 
 /** nobody has done anything yet: a racer's moves at the start of a race */
@@ -86,27 +93,36 @@ export class Series {
 
   /**
    * A race is over. `results`: in finishing order, each { id, place, time }; `flown`: id → how far they had got; `moves`:
-   * id → their flashy moves. Scores and pays everyone on it, and writes into each result `points` and `prize` (for the
-   * place) and `flash` (the money for their moves, with the award in it for the `flashiest`).
+   * id → their flashy moves; `lap`: id → their fastest lap in seconds (nothing: none finished). Scores and pays everyone
+   * on it, and writes into each result `points` (for the place, and the fastest lap: `fastest`), `prize` (for the place),
+   * `flash` (the money for their moves, with the award in it for the flashiest three: `star` 1 to 3), `lap`, and
+   * `underdog` (that bonus, for the one who got it).
    */
-  award(results, flown, moves = () => null) {
+  award(results, flown, moves = () => null, lap = () => null) {
     const home = results.filter(r => r.time !== null).map(r => flown(r.id));
     const distance = Math.max(0, ...(home.length ? home : results.map(r => flown(r.id))));
     for (const r of results) { r.moves = { ...noMoves(), ...moves(r.id) }; r.flash = flashOf(r.moves); }
-    // level on flash: whoever finished ahead
-    const best = results.reduce((a, r) => (r.flash > (a?.flash ?? 0) ? r : a), null);
-    if (best) { best.flash += GP.flashiest; best.flashiest = true; }
+    // level on flash, or on a lap time: whoever finished ahead (a sort keeps the order of equals)
+    results.filter(r => r.flash > 0).sort((a, b) => b.flash - a.flash).slice(0, GP.stars.length).forEach((r, i) => { r.flash += GP.stars[i]; r.star = i + 1; });
+    const star = results.find(r => r.star === 1);
+    if (star) star.flashiest = true; // (for games from before the second and third)
+    for (const r of results) { const t = lap(r.id); if (t > 0) r.lap = t; }
+    const quick = results.reduce((a, r) => (r.lap < (a?.lap ?? Infinity) ? r : a), null);
+    if (quick) quick.fastest = true;
     for (const r of results) {
       const row = this.rows.get(r.id);
       if (!row) continue;
       const counts = r.time !== null || (distance > 0 && flown(r.id) >= distance * GP.classified);
-      r.points = counts ? GP.points[r.place - 1] ?? 0 : 0;
+      r.points = (counts ? GP.points[r.place - 1] ?? 0 : 0) + (r.fastest ? GP.lapPoints : 0);
       r.prize = counts ? GP.prizes[r.place - 1] ?? 0 : 0;
       row.points += r.points;
       row.flash += r.flash;
       row.money += r.prize + r.flash;
       row.places.push(counts ? r.place : 0);
     }
+    // the foot of the standings, of those still in it (level on points: whoever the standings put last)
+    const table = this.table().filter(r => !r.gone), last = table.length > 1 ? table.at(-1) : null, dog = last && results.find(r => r.id === last.id);
+    if (dog) { dog.underdog = GP.underdog; last.money += GP.underdog; }
   }
 
   /** the standings: points, then the most wins, second places and so on (as in Formula 1), then the last race's result */
