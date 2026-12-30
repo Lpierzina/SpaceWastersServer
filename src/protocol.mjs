@@ -7,7 +7,9 @@ export const PROTOCOL_VERSION = 2;
 export const MIN_PROTOCOL_VERSION = 1;
 
 export const TRACKS = ['track01', 'track02', 'track03', 'track04', 'track05', 'track06', 'track07', 'track08', 'track09', 'track10'];
-export const RACERS = ['vex', 'nyla', 'grokk', 'k7'];
+export const RACERS = ['vex', 'nyla', 'grokk', 'k7', 'bomber', 'junky'];
+/** racers only a game that says `gp` in its hello can fly as bots (1.39.0): they are newer than protocol 2 */
+export const NEW_RACERS = ['bomber', 'junky'];
 
 /** bot skill, as the game's own difficulty setting */
 export const BOT_LEVELS = ['easy', 'normal', 'hard'];
@@ -17,6 +19,8 @@ export const BOT_ROSTER = [
   { name: 'Lancer', racer: 'nyla' }, { name: 'Picket', racer: 'nyla' }, { name: 'Rapier', racer: 'nyla' }, { name: 'Vesper', racer: 'nyla' }, { name: 'Gilt', racer: 'nyla' },
   { name: 'Anvil', racer: 'grokk' }, { name: 'Ironjaw', racer: 'grokk' }, { name: 'Slag', racer: 'grokk' }, { name: 'Kettle', racer: 'grokk' }, { name: 'Girder', racer: 'grokk' },
   { name: 'Nine', racer: 'k7' }, { name: 'Twelve', racer: 'k7' }, { name: 'Lyre', racer: 'k7' }, { name: 'Cantor', racer: 'k7' }, { name: 'Hush', racer: 'k7' },
+  { name: 'Fuse', racer: 'bomber' }, { name: 'Boomer', racer: 'bomber' }, { name: 'Grit', racer: 'bomber' }, { name: 'Squib', racer: 'bomber' }, { name: 'Blasting Cap', racer: 'bomber' },
+  { name: 'Jitters', racer: 'junky' }, { name: 'Nitro', racer: 'junky' }, { name: 'Skitter', racer: 'junky' }, { name: 'Zip', racer: 'junky' }, { name: 'Twitch', racer: 'junky' },
 ];
 
 export const LIMITS = {
@@ -38,6 +42,8 @@ export const LIMITS = {
   finishWindowMs: 45000,
   /** once every player has finished, bots still flying get this long to cross the line */
   botGraceMs: 10000,
+  /** between the races of a Grand Prix: this long to look at the standings and buy parts (or until everyone is ready) */
+  shopMs: 75000,
   /** a race is called after this long whatever happens (a stuck client cannot hold a room forever) */
   raceMaxMs: 15 * 60 * 1000,
   /** ship-state relay rate */

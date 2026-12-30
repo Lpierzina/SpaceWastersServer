@@ -13,15 +13,22 @@ effects, and settles results. **Bots** are flown the same way, by the host's gam
 Version 2 added bots. The server still lets version-1 games in: they race with everyone and see
 bots as ordinary players, but a version-1 game never hosts bots.
 
+Server 1.3.0 added two racers (`bomber`, `junky`) and the [Grand Prix](#grand-prix) without a new
+version: a game that knows them says `gp:true` in `hello`, and the server answers with the rules.
+Games that don't say it still race with everyone; they can't be in a Grand Prix room, and as hosts
+they get no bots in the two new ships.
+
 ## Connecting
 
 | Client sends | Server replies |
 |---|---|
-| `{ t:"hello", v:2, name:"Ana", racer:"nyla" }` | `{ t:"welcome", id:"p1", name, v:2, s, tracks:[…], racers:[…], roomSize:8 }` |
+| `{ t:"hello", v:2, name:"Ana", racer:"nyla", gp?:true }` | `{ t:"welcome", id:"p1", name, v:2, s, tracks:[…], racers:[…], roomSize:8, gp:{…} }` |
 | `{ t:"ping", c:<client ms> }` | `{ t:"pong", c, s }` |
 
 `hello` must come first. `v` is 1 or 2 (`welcome` echoes it); any other `v` gets
 `error{code:"version"}` and the socket is closed.
+`gp` in `hello`: this game knows the Grand Prix and all six racers. `gp` in `welcome`: the
+[rules](#grand-prix). `racers`: the ships this server lets you fly.
 Clients estimate the clock offset from `ping`/`pong`: `offset ≈ s − (c + rtt/2)`.
 
 ## HTTP long-polling
@@ -53,19 +60,21 @@ numbered `n` from 1 in each direction.
 | `{ t:"create", public?:bool }` | Opens a room (private unless `public:true`); you are host. |
 | `{ t:"join", code:"K7QX" }` | Joins a room by its four-character code (lobby only). |
 | `{ t:"leave" }` | Leaves; replies `{ t:"room", room:null }`. |
-| `{ t:"set", name?, racer?, ready? }` | Changes your name, racer (`vex` `nyla` `grokk` `k7`) or ready flag (lobby only for racer and ready). |
-| `{ t:"config", track?, bots?, botLevel? }` | Host only: the track (`track01` … `track10`), how many bots (0–7) and their skill (`easy` `normal` `hard`). Any of the three. |
+| `{ t:"set", name?, racer?, ready? }` | Changes your name, racer (`vex` `nyla` `grokk` `k7` `bomber` `junky`) or ready flag (racer in the lobby only; ready in the lobby and between the races of a Grand Prix). |
+| `{ t:"config", track?, bots?, botLevel?, format?, gpTracks? }` | Host only: the track (`track01` … `track10`), how many bots (0–7), their skill (`easy` `normal` `hard`), one race or a Grand Prix (`race` `gp`) and its tracks (five ids; the same one may come up twice). Any of them. |
 | `{ t:"start" }` | Host only: starts the race once everyone else is ready. |
 
 After any change everyone in the room gets the room as it now is:
 
 ```json
 { "t": "room", "room": { "code": "K7QX", "public": false, "host": "p1", "phase": "lobby",
-  "track": "track05", "race": 0, "bots": 1, "botLevel": "normal",
+  "track": "track05", "race": 0, "bots": 1, "botLevel": "normal", "format": "race",
   "players": [ { "id": "p1", "name": "Ana", "racer": "nyla", "slot": 0, "ready": false },
                { "id": "b1", "name": "Anvil", "racer": "grokk", "slot": 1, "ready": true, "bot": true } ] } }
 ```
 
+`phase` is `lobby`, `countdown`, `racing` or `shop` (between the races of a Grand Prix). In a Grand Prix
+room `format` is `gp` and there is a `gp`, see below.
 `slot` (0–7) is stable while you stay in the room; games use it for your ship colour.
 When a player goes, the others get `{ t:"left", id }`. If the host goes, the next host is the lowest
 slot among version-2 games (then among the rest).
@@ -118,17 +127,19 @@ everyone gets `{ t:"left", id }` for each.
    | `v` | speed |
    | `l` | laps completed |
    | `h` | hull, 0–1 |
-   | `f` | flags: 1 boosting, 2 wrecked (respawning), 4 phasing, 8 ramming, 16 jammed, 32 finished, 64 towing |
+   | `f` | flags: 1 boosting, 2 wrecked (respawning), 4 phasing, 8 ramming, 16 jammed, 32 finished, 64 towing, 128 a speed ability running (Asteroid Bomber, Boost Junky) |
 
    Server → all, 20 times a second, the states that changed since the last tick:
    `{ t:"states", s, race, p:[ { id, k, p, x, y, yw, pt, v, l, h, f }, … ] }`
    Only those fields, only numbers, are relayed. States for another `race` are dropped.
 3. Effects one player's ship has on another's:
-   `{ t:"fx", kind:"emp"|"ram", to:[ids…], a?, b? }` → each named player gets
-   `{ t:"fx", kind, from, a, b }` and applies it to its own ship. The game sends `emp` (K-7's pulse
+   `{ t:"fx", kind:"emp"|"ram"|"bomb"|"bombhit", to:[ids…], a?, b?, c? }` → each named player gets
+   `{ t:"fx", kind, from, a, b, c? }` and applies it to its own ship. The game sends `emp` (K-7's pulse
    jams the ships it reached). Bumps and Grokk's ram need no message: each game sees the other
    ships next to its own and shoves only its own ship. `ram` (with `a`/`b` a direction) is relayed
-   for games that want to send it.
+   for games that want to send it. `bomb`: the sender dropped a bomb at progress `a`, position `b`, `c`;
+   it hangs in every game, and each decides whether it caught the ships it flies. `bombhit` goes back
+   to the bomb's owner when it did.
 4. Crossing the line: `{ t:"finish", race, time:<seconds> }` → all get
    `{ t:"finished", id, time, place }` (`place` = order of arrival so far, bots included).
    The server keeps `time` within a couple of seconds of its own clock.
@@ -142,6 +153,58 @@ everyone gets `{ t:"left", id }` for each.
 Joining is only possible in the lobby. A player who drops mid-race is removed and no longer
 holds the race up.
 
+## Grand Prix
+
+Five races with the same racers, players and bots. Nobody can join once it has started. The server
+keeps the points, the credits and the parts; `src/grandprix.mjs` has the numbers, and `welcome.gp`
+sends them:
+
+`{ races:5, points:[25,18,…], prizes:[1500,1000,500], prices:{ engine:[…10], thrusters, armor, boost, nanites },
+flash:{ near:100, chain:200, pass:200, blown:500, wreck:1000 }, flashMax:{…}, flashiest:2000 }`
+
+In a Grand Prix room, `room.gp` (also in `start.room`) is
+
+```json
+{ "race": 2, "races": 5, "tracks": ["track03", "…"], "shopEndsAt": 1767000000000,
+  "table": [ { "id": "p1", "name": "Ana", "racer": "bomber", "slot": 0, "points": 43, "money": 1900, "flash": 7400,
+               "marks": { "engine": 2, "thrusters": 0, "armor": 1, "boost": 0, "nanites": 0 }, "places": [1, 2] } ] }
+```
+
+`race` is the one being flown or the last one flown (0 in the lobby, when `table` is empty). `table`
+is the standings, best first: level on points, the most wins goes ahead, then the most second places
+and so on, then the last race's result. `money` is what is left to spend, `flash` all that flashy flying has
+earned, `places` the place in each race (0: not classified). `bot` and `gone` (left the room: at the
+foot of the table, points kept) are there when true. `room.track` is the track of the next race.
+
+**Points** are for finishing places and nothing else. A racer still flying when the race is called has a place if they
+had flown 90% of the finishers' distance; otherwise no points and no podium money.
+
+**Credits** are for flash, as each game reports it for the ships it flies, while racing:
+
+`{ t:"flash", race, k, by?, as? }`
+
+| `k` | a move | how many pay in a race |
+|---|---|---|
+| `near` | a near miss | 200 |
+| `chain` | the third or later near miss in a row | 200 |
+| `pass` | passed a rival (once for each rival and lap) | 80 |
+| `blown` | blew up; `by`: the id of whoever caused it | 3 |
+
+Whoever `by` names is paid for a `wreck` (20 a race) and, if a player, gets
+`{ t:"flash", race, k:"wreck", who }`. A game can't claim a wreck itself. `as` is a bot, from the host. The racer with
+the most flash in a race gets `flashiest` on top (level: whoever finished ahead), and the first three get
+`prizes`.
+
+After each race `results` has a `gp` (like `room.gp`, plus `final`: that was the last race), and each
+result has `points`, `prize`, `flash` (the flashiest driver's bonus in it), `moves` (how many of each) and
+`flashiest:true` for that driver.
+
+Then the room is in phase `shop`. `{ t:"buy", part }` buys the next mark of `engine`, `thrusters`,
+`armor`, `boost` or `nanites`, and everyone gets the room. Games fit `marks` to every ship in the
+next race. Bots spend their credits by themselves. The next race starts when every player is
+`ready`, or at `shopEndsAt` (75 seconds; no clock for a player on their own). After the last race the
+room is back in the lobby, still set to a Grand Prix, and points, credits and parts are gone.
+
 ## Errors
 
 `{ t:"error", code, msg }` — `msg` is shown to players as is.
@@ -150,9 +213,11 @@ holds the race up.
 |---|---|
 | `hello` | anything but `hello`/`ping` before `hello` |
 | `version` | protocol version outside 1–2 (the socket closes) |
-| `bad` | not JSON, no type, unknown type, track, bot count or bot skill |
+| `bad` | not JSON, no type, unknown type, track, bot count, bot skill, format, part, or not five tracks |
 | `noroom` | unknown code, or not in a room |
 | `roomfull`, `racing` | can't join that room now |
+| `oldgame` | a Grand Prix with a game that doesn't know it |
+| `noshop`, `maxed`, `money` | a part can't be bought: not between races, already at its last mark, too dear |
 | `host`, `notready` | only the host may do that, or a player isn't ready |
 | `busy`, `full` | the server is out of rooms or connections |
 | `rate` | more than 60 messages a second (keep it up and the socket closes) |

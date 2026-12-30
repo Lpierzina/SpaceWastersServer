@@ -9,12 +9,19 @@
 // whenever a player joins. The host's game flies them and reports them with its own ship; the
 // server lists them, relays them like players, and ranks them in the results. If the host leaves
 // mid-race the next host's game takes them over.
+//
+// Grand Prix: the host can set a room to five races instead of one (`format`). The same racers fly all five; between
+// them the room is in the `shop` phase, where money won buys parts (grandprix.mjs has the rules). Only games that say
+// `gp` in their hello can be in such a room: an older one wouldn't know what parts everyone has.
 import {
-  PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, TRACKS, RACERS, BOT_LEVELS, BOT_ROSTER, LIMITS, CODE_ALPHABET,
+  PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, TRACKS, RACERS, NEW_RACERS, BOT_LEVELS, BOT_ROSTER, LIMITS, CODE_ALPHABET,
   cleanName, cleanCode, num,
 } from './protocol.mjs';
+import { GP, GP_RULES, Series, addMove, noMoves, pickTracks } from './grandprix.mjs';
 
-const FX_KINDS = new Set(['emp', 'ram']);
+/** emp: jammed; ram: shoved; bomb: a charge dropped at a, b, c (progress, x, y); bombhit: your bomb caught the sender */
+const FX_KINDS = new Set(['emp', 'ram', 'bomb', 'bombhit']);
+const FORMATS = ['race', 'gp'];
 /** a game that can fly bots for its room */
 const canHostBots = p => !!p && p.v >= 2;
 
@@ -42,7 +49,7 @@ export class Lobby {
       return null;
     }
     const p = {
-      id: 'p' + (this.nextId++).toString(36), conn, name: 'Waster', racer: 'vex', hello: false, v: 0,
+      id: 'p' + (this.nextId++).toString(36), conn, name: 'Waster', racer: 'vex', hello: false, v: 0, gp: false,
       room: null, slot: 0, ready: false,
       state: null, stateFresh: false, finished: false, finishTime: null, progress: 0,
       rate: { windowStart: this.now(), count: 0, strikes: 0 },
@@ -103,8 +110,10 @@ export class Lobby {
       case 'set': return this.set(p, m);
       case 'config': return this.config(p, m);
       case 'start': return this.startRequest(p);
+      case 'buy': return this.buy(p, m);
       case 'state': return this.state(p, m);
       case 'fx': return this.fx(p, m);
+      case 'flash': return this.flash(p, m);
       case 'finish': return this.finish(p, m);
       default: return this.error(p, 'bad', `Unknown message "${String(m.t).slice(0, 20)}".`);
     }
@@ -117,9 +126,10 @@ export class Lobby {
     }
     p.hello = true;
     p.v = m.v;
+    p.gp = m.v >= 2 && m.gp === true;
     p.name = cleanName(m.name);
     if (RACERS.includes(m.racer)) p.racer = m.racer;
-    this.send(p, { t: 'welcome', id: p.id, name: p.name, v: p.v, s: this.now(), tracks: TRACKS, racers: RACERS, roomSize: this.limits.roomSize });
+    this.send(p, { t: 'welcome', id: p.id, name: p.name, v: p.v, s: this.now(), tracks: TRACKS, racers: RACERS, roomSize: this.limits.roomSize, gp: GP_RULES });
   }
 
   // ---- rooms ---------------------------------------------------------------------------------
@@ -142,6 +152,8 @@ export class Lobby {
       players: new Map(), startAt: 0, firstFinishAt: 0, playersDoneAt: 0, race: 0, created: this.now(),
       /** bots: the number the host asked for, their skill, and the ones in the room now (id → bot) */
       botWant: 0, botLevel: 'normal', bots: new Map(),
+      /** one race, or a Grand Prix: its tracks, and the series while it runs (from its first race to its last) */
+      format: 'race', gpTracks: pickTracks(TRACKS, GP.races, this.random), gp: null, shopEndsAt: 0,
     };
     this.rooms.set(code, room);
     return room;
@@ -151,6 +163,7 @@ export class Lobby {
     let best = null;
     for (const r of this.rooms.values()) {
       if (!r.public || r.phase !== 'lobby' || r.players.size >= this.limits.roomSize || r === p.room) continue;
+      if (r.format === 'gp' && !p.gp) continue;
       if (!best || r.players.size > best.players.size) best = r;
     }
     this.leaveRoom(p);
@@ -170,7 +183,8 @@ export class Lobby {
     if (room === p.room) return this.sendRoom(room);
     // bots don't fill a room: a player always gets a bot's seat
     if (room.players.size >= this.limits.roomSize) return this.error(p, 'roomfull', `Room ${code} is full.`);
-    if (room.phase !== 'lobby') return this.error(p, 'racing', `Room ${code} is racing. Join when the race ends.`);
+    if (room.phase !== 'lobby') return this.error(p, 'racing', `Room ${code} is racing. Join when the ${room.gp ? 'Grand Prix' : 'race'} ends.`);
+    if (room.format === 'gp' && !p.gp) return this.error(p, 'oldgame', `Room ${code} is set up for a Grand Prix, which needs the newest version of the game.`);
     this.leaveRoom(p);
     this.enter(p, room);
   }
@@ -208,17 +222,19 @@ export class Lobby {
     p.room = null; p.ready = false; p.state = null;
     if (room.players.size === 0) { this.rooms.delete(room.code); return; }
     if (room.host === p.id) room.host = this.pickHost(room);
+    room.gp?.retire(p.id);
     for (const o of room.players.values()) this.send(o, { t: 'left', id: p.id });
     if (room.phase === 'racing' || room.phase === 'countdown') {
       // the bots go on with the new host's game flying them; a game that can't fly them retires them
       if (room.bots.size && !canHostBots(room.players.get(room.host))) {
-        for (const id of room.bots.keys()) for (const o of room.players.values()) this.send(o, { t: 'left', id });
+        for (const id of room.bots.keys()) { room.gp?.retire(id); for (const o of room.players.values()) this.send(o, { t: 'left', id }); }
         room.bots.clear();
       }
       this.checkRaceEnd(room);
     }
     if (room.phase === 'lobby') { this.fillBots(room); this.maybeAutoStart(room); }
     this.sendRoom(room);
+    this.checkShop(room);
   }
 
   /**
@@ -243,7 +259,8 @@ export class Lobby {
   botPick(room) {
     const names = new Set([...room.bots.values()].map(b => b.name));
     const count = r => this.racers(room).filter(o => o.racer === r).length;
-    const left = BOT_ROSTER.filter(b => !names.has(b.name));
+    const newest = !!room.players.get(room.host)?.gp;
+    const left = BOT_ROSTER.filter(b => !names.has(b.name) && (newest || !NEW_RACERS.includes(b.racer)));
     const fewest = Math.min(...left.map(b => count(b.racer)));
     const pool = left.filter(b => count(b.racer) === fewest);
     return pool[Math.floor(this.random() * pool.length)];
@@ -251,13 +268,28 @@ export class Lobby {
 
   roomView(room) {
     return {
-      code: room.code, public: room.public, host: room.host, phase: room.phase, track: room.track, race: room.race,
-      bots: room.botWant, botLevel: room.botLevel,
+      code: room.code, public: room.public, host: room.host, phase: room.phase, track: this.trackOf(room), race: room.race,
+      bots: room.botWant, botLevel: room.botLevel, format: room.format,
+      ...(room.format === 'gp' ? { gp: this.gpView(room) } : {}),
       players: this.racers(room).sort((a, b) => a.slot - b.slot)
         .map(o => (o.bot
           ? { id: o.id, name: o.name, racer: o.racer, slot: o.slot, ready: true, bot: true }
           : { id: o.id, name: o.name, racer: o.racer, slot: o.slot, ready: o.ready })),
     };
+  }
+
+  /** the track being raced, or the one up next */
+  trackOf(room) {
+    if (!room.gp) return room.format === 'gp' ? room.gpTracks[0] : room.track;
+    return room.gp.tracks[room.phase === 'shop' ? room.gp.race : room.gp.race - 1];
+  }
+
+  /** a Grand Prix as the games see it: before it starts, its tracks; from then on, the standings too */
+  gpView(room) {
+    if (!room.gp) return { race: 0, races: GP.races, tracks: room.gpTracks, table: [] };
+    // nobody to wait for: a player on their own takes as long as they like in the shop
+    const clock = room.phase === 'shop' && room.players.size > 1;
+    return { ...room.gp.view(), ...(clock ? { shopEndsAt: room.shopEndsAt } : {}) };
   }
 
   sendRoom(room) {
@@ -269,15 +301,16 @@ export class Lobby {
     let changed = false;
     if (typeof m.name === 'string') { p.name = cleanName(m.name); changed = true; }
     const room = p.room;
-    if (room && room.phase !== 'lobby' && (m.racer !== undefined || m.ready !== undefined)) {
+    // between the races of a Grand Prix you say when you're ready, but the racers stay the same
+    if (room && room.phase !== 'lobby' && (m.racer !== undefined || (m.ready !== undefined && room.phase !== 'shop'))) {
       return this.error(p, 'racing', 'Wait for the race to end.');
     }
     if (RACERS.includes(m.racer) && m.racer !== p.racer) { p.racer = m.racer; changed = true; }
     if (typeof m.ready === 'boolean' && room) { p.ready = m.ready; changed = true; }
-    if (room && changed) { this.sendRoom(room); this.maybeAutoStart(room); }
+    if (room && changed) { this.sendRoom(room); this.maybeAutoStart(room); this.checkShop(room); }
   }
 
-  /** host only, in the lobby: the track, how many bots, and how well they fly */
+  /** host only, in the lobby: the track (or one race or a Grand Prix, and its tracks), how many bots, and how well they fly */
   config(p, m) {
     const room = p.room;
     if (!room) return this.error(p, 'noroom', 'You are not in a room.');
@@ -289,10 +322,19 @@ export class Lobby {
       return this.error(p, 'bad', `Bots: 0 to ${this.limits.roomSize - 1}.`);
     }
     if (m.botLevel !== undefined && !BOT_LEVELS.includes(m.botLevel)) return this.error(p, 'bad', 'Bot skill: easy, normal or hard.');
-    if (m.track === undefined && bots === undefined && m.botLevel === undefined) return this.error(p, 'bad', 'Nothing to change.');
+    if (m.format !== undefined && !FORMATS.includes(m.format)) return this.error(p, 'bad', 'Format: race or gp.');
+    if (m.format === 'gp' && [...room.players.values()].some(o => !o.gp)) {
+      return this.error(p, 'oldgame', 'Someone in this room has an older version of the game. A Grand Prix needs everyone on the newest one.');
+    }
+    if (m.gpTracks !== undefined && !(Array.isArray(m.gpTracks) && m.gpTracks.length === GP.races && m.gpTracks.every(id => TRACKS.includes(id)))) {
+      return this.error(p, 'bad', `A Grand Prix has ${GP.races} tracks.`);
+    }
+    if ([m.track, bots, m.botLevel, m.format, m.gpTracks].every(v => v === undefined)) return this.error(p, 'bad', 'Nothing to change.');
     if (m.track !== undefined) room.track = m.track;
     if (bots !== undefined) room.botWant = bots;
     if (m.botLevel !== undefined) room.botLevel = m.botLevel;
+    if (m.format !== undefined) room.format = m.format;
+    if (m.gpTracks !== undefined) room.gpTracks = [...m.gpTracks];
     this.fillBots(room);
     this.sendRoom(room);
   }
@@ -310,19 +352,44 @@ export class Lobby {
     if (room.host !== p.id) return this.error(p, 'host', 'Only the host starts the race.');
     if (room.phase !== 'lobby') return this.error(p, 'racing', 'The race has already started.');
     if (!this.othersReady(room)) return this.error(p, 'notready', 'Everyone has to be ready first.');
-    this.startRace(room);
+    this.begin(room);
   }
 
   /** a public room starts by itself once two or more players (bots don't count) are all ready */
   maybeAutoStart(room) {
     if (!room.public || room.phase !== 'lobby' || room.players.size < 2) return;
-    if ([...room.players.values()].every(o => o.ready)) this.startRace(room);
+    if ([...room.players.values()].every(o => o.ready)) this.begin(room);
+  }
+
+  /** from the lobby: the race, or the first of a Grand Prix with everyone in the room on its grid */
+  begin(room) {
+    if (room.format === 'gp') room.gp = new Series(room.gpTracks, this.racers(room));
+    this.startRace(room);
+  }
+
+  /** between two races of a Grand Prix: on to the next one once every player is ready, or the time is up */
+  checkShop(room) {
+    if (room.phase !== 'shop' || !room.players.size) return;
+    const all = [...room.players.values()];
+    if (all.every(o => o.ready) || (all.length > 1 && this.now() >= room.shopEndsAt)) this.startRace(room);
+  }
+
+  /** between two races of a Grand Prix: the next mark of a part line, for the money won so far */
+  buy(p, m) {
+    const room = p.room;
+    if (!room || room.phase !== 'shop') return this.error(p, 'noshop', 'Parts are for sale between the races of a Grand Prix.');
+    const why = room.gp.buy(p.id, m.part);
+    if (why === 'bad') return this.error(p, 'bad', 'Unknown part.');
+    if (why === 'maxed') return this.error(p, 'maxed', 'That part is fully upgraded.');
+    if (why === 'money') return this.error(p, 'money', 'Not enough money for that part yet.');
+    this.sendRoom(room);
   }
 
   startRace(room) {
     const t = this.now();
     room.phase = 'countdown';
     room.race++;
+    if (room.gp) room.gp.race++;
     room.startAt = t + this.limits.countdownMs;
     room.firstFinishAt = 0;
     room.playersDoneAt = 0;
@@ -332,8 +399,8 @@ export class Lobby {
       const j = Math.floor(this.random() * (i + 1));
       [grid[i], grid[j]] = [grid[j], grid[i]];
     }
-    for (const o of this.racers(room)) Object.assign(o, { state: null, stateFresh: false, finished: false, finishTime: null, progress: 0 });
-    const msg = { t: 'start', race: room.race, track: room.track, startAt: room.startAt, s: t, grid, room: this.roomView(room) };
+    for (const o of this.racers(room)) Object.assign(o, { state: null, stateFresh: false, finished: false, finishTime: null, progress: 0, flown: 0, moves: noMoves() });
+    const msg = { t: 'start', race: room.race, track: this.trackOf(room), startAt: room.startAt, s: t, grid, room: this.roomView(room) };
     for (const o of room.players.values()) this.send(o, msg);
   }
 
@@ -374,7 +441,7 @@ export class Lobby {
       if (room.host !== p.id || !room.bots.has(m.as)) return;
       from = m.as;
     }
-    const msg = { t: 'fx', kind: m.kind, from, a: num(m.a), b: num(m.b) };
+    const msg = { t: 'fx', kind: m.kind, from, a: num(m.a), b: num(m.b), ...(m.c === undefined ? {} : { c: num(m.c) }) };
     const host = room.players.get(room.host);
     for (const id of m.to.slice(0, this.limits.roomSize)) {
       const o = room.players.get(id);
@@ -382,6 +449,24 @@ export class Lobby {
       // a bot was hit: its host's game applies it (`to` says which bot)
       if (room.bots.has(id) && id !== from && host && host !== p) this.send(host, { ...msg, to: id });
     }
+  }
+
+  /** Grand Prix: a flashy move by a sender's ship, or a bot they fly: `k` which, `by` (blown up) who wrecked them */
+  flash(p, m) {
+    const room = p.room;
+    if (!room || !room.gp || room.phase !== 'racing' || m.race !== room.race) return;
+    let who = p;
+    if (m.as !== undefined) {
+      if (room.host !== p.id) return;
+      who = room.bots.get(m.as);
+      if (!who) return;
+    }
+    // (wrecking someone is for the wrecked to say)
+    if (who.finished || m.k === 'wreck') return;
+    addMove(who.moves, m.k);
+    if (m.k !== 'blown' || m.by === undefined) return;
+    const by = room.players.get(m.by) ?? room.bots.get(m.by);
+    if (by && by !== who && addMove(by.moves, 'wreck') && !by.bot) this.send(by, { t: 'flash', race: room.race, k: 'wreck', who: who.id });
   }
 
   finish(p, m) {
@@ -399,6 +484,7 @@ export class Lobby {
     const time = Math.min(Math.max(num(m.time, elapsed), elapsed - 2), elapsed + 1);
     who.finished = true;
     who.finishTime = Math.max(0, time);
+    who.flown = who.progress; // (a ship flies on past the line)
     // the clock on the stragglers starts with the first player home, not the first bot
     if (!who.bot && !room.firstFinishAt) room.firstFinishAt = t;
     const place = this.racers(room).filter(o => o.finished).length;
@@ -431,10 +517,15 @@ export class Lobby {
     const results = [...finished, ...rest].map((o, i) => ({
       id: o.id, name: o.name, racer: o.racer, place: i + 1, time: o.finished ? o.finishTime : null, ...(o.bot ? { bot: true } : {}),
     }));
-    room.phase = 'lobby';
+    const track = this.trackOf(room), gp = room.gp;
+    // a Grand Prix: points and money, then the shop, until the last race is done
+    if (gp) { const at = new Map(list.map(o => [o.id, o.finished ? o.flown : o.progress])); gp.award(results, id => at.get(id) ?? 0, id => list.find(o => o.id === id)?.moves); }
+    const msg = { t: 'results', race: room.race, track, results, ...(gp ? { gp: { ...gp.view(), final: gp.over } } : {}) };
+    room.phase = gp && !gp.over ? 'shop' : 'lobby';
+    if (room.phase === 'shop') { gp.botsShop(this.random); room.shopEndsAt = this.now() + this.limits.shopMs; }
+    else room.gp = null; // (the money, the parts and the points go with it)
     for (const o of list) Object.assign(o, { state: null, stateFresh: false });
     for (const o of room.players.values()) o.ready = false;
-    const msg = { t: 'results', race: room.race, track: room.track, results };
     for (const o of room.players.values()) this.send(o, msg);
     // seats may have changed hands during the race (a player left): bots back to what the host asked for
     this.fillBots(room);
@@ -447,6 +538,7 @@ export class Lobby {
     for (const room of this.rooms.values()) {
       if (room.phase === 'countdown' && t >= room.startAt) room.phase = 'racing';
       if (room.phase === 'racing') this.checkRaceEnd(room);
+      else if (room.phase === 'shop') this.checkShop(room);
       if (room.phase !== 'racing' && room.phase !== 'countdown') continue;
       const p = [], bots = [];
       for (const o of room.players.values()) if (o.stateFresh && o.state) { p.push(o.state); o.stateFresh = false; }
@@ -466,6 +558,7 @@ export class Lobby {
     const rooms = [...this.rooms.values()];
     return {
       rooms: this.rooms.size, players: this.players.size, racing: rooms.filter(r => r.phase !== 'lobby').length,
+      grandsPrix: rooms.filter(r => r.gp).length,
       bots: rooms.reduce((n, r) => n + r.bots.size, 0),
     };
   }
