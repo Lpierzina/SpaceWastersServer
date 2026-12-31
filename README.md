@@ -30,7 +30,9 @@ It listens on `$PORT` (default 8080). In the game, open the page with
 `?server=ws://localhost:8080` to use a local server, or set the server address in
 Multiplayer → Server.
 
-- `GET /health` → `{ ok, version, protocol, uptime, rooms, players, racing, grandsPrix, bots }`
+- `GET /health` → `{ ok, version, protocol, uptime, errors, rooms, players, racing, grandsPrix, bots }`
+  (`errors`: how many things went wrong since it started; it carries on)
+- `GET /debug/errors` → the last 20 of them, with where they happened
 - `GET /` → a line of text saying what this is
 - WebSocket on any path → the game protocol, see [docs/PROTOCOL.md](docs/PROTOCOL.md)
 
@@ -47,7 +49,8 @@ node --test test/*.test.mjs
 The tests cover the WebSocket framing (including a raw socket sending fragmented and unmasked
 frames), the room and race rules on a hand-wound clock, bots (seats, relay, finishes, EMPs, the
 host leaving mid-race, version-1 games), the Grand Prix (points, credits, the shop and its clock,
-players leaving, the reset), and a whole two-player race through the real server.
+players leaving, the reset), a whole two-player race through the real server, and that it stays up: started
+through a linked folder or a launcher, with connections cut off at any point, and with a message that breaks a room.
 
 ## Deploy on Shadw
 
@@ -71,6 +74,11 @@ the `Upgrade`/`Connection` values. Use it to see what a host's proxy did to them
   and so does each polling player's waiting receive (up to 15 s at a time).
 - Rooms are in memory: a redeploy ends races in progress and the games return to the menu.
 
+If the address answers `DEPLOYMENT_CIRCUIT_OPEN`, Shadw has given up on the server for now: it stopped, or never
+answered on its port, several times in a row. Two faults here that can cause that were fixed in 1.4.1: a refused WebSocket handshake
+whose sender hung up ended the whole process, and `server.mjs` quit without a word when it was started by a path spelled
+another way (a linked folder, a launcher). Shadw tries again by itself, so a deployment that works recovers without help.
+
 After deploying, check `https://<your-server-host>/health`, then point the game at
 `wss://<your-server-host>` (the game's default is `wss://spacewastersserver.shadw.app`).
 
@@ -78,7 +86,8 @@ After deploying, check `https://<your-server-host>/health`, then point the game 
 
 | file | what |
 |---|---|
-| `server.mjs` | HTTP + WebSocket server, health, heartbeat |
+| `server.mjs` | starts the server: port, origins, shutting down, the last safety net |
+| `src/app.mjs` | the server itself: HTTP + WebSocket, health, heartbeat, what went wrong |
 | `src/ws.mjs` | RFC 6455 WebSocket handshake and framing (text only) |
 | `src/poll.mjs` | HTTP long-polling transport (`POST /poll`) |
 | `src/rooms.mjs` | the lobby: players, rooms, the race flow |

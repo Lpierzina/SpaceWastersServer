@@ -130,6 +130,9 @@ export class WsConnection extends EventEmitter {
 export function attachWebSocket(server, { onConnection, accept = () => true, maxMessage } = {}) {
   repairUpgradeHeaders(server);
   server.on('upgrade', (req, socket) => {
+    // Node takes its own listeners off a socket it hands over here, and an 'error' nobody listens for ends the process: until
+    // 1.4.1 one refused handshake whose sender hung up (ECONNRESET) took the whole server down
+    socket.on('error', () => {});
     const key = req.headers['sec-websocket-key'];
     const ok = String(req.headers.upgrade || '').toLowerCase() === 'websocket' && typeof key === 'string' && key.length >= 16
       && req.headers['sec-websocket-version'] === '13';
@@ -172,6 +175,7 @@ function repairUpgradeHeaders(server) {
   const emit = server.emit;
   server.emit = function (event, socket, ...rest) {
     if (event !== 'connection') return emit.call(this, event, socket, ...rest);
+    socket.on('error', () => {}); // (a connection cut at any point is no reason to stop, see 'upgrade' above)
     let buf = Buffer.alloc(0), done = false;
     const handOff = () => {
       if (done) return;
