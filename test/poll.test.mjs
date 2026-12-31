@@ -2,7 +2,7 @@
 // WebSocket player on the real server.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGameServer } from '../server.mjs';
+import { createGameServer } from '../src/app.mjs';
 import { PollConnection } from '../src/poll.mjs';
 import { PROTOCOL_VERSION } from '../src/protocol.mjs';
 

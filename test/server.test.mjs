@@ -1,7 +1,7 @@
 // End to end: the real server on a random port, real WebSocket clients, a whole race.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGameServer } from '../server.mjs';
+import { createGameServer } from '../src/app.mjs';
 import { PROTOCOL_VERSION } from '../src/protocol.mjs';
 
 /** a client that queues what it receives and can wait for a message type */
