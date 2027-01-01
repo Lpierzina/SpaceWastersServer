@@ -18,20 +18,22 @@ version: a game that knows them says `gp:true` in `hello`, and the server answer
 Server 1.4.0 added to those rules: tricks, a second and a third flashiest driver, points for the
 fastest lap, and a bonus for the last in the standings. An older game plays on without knowing about
 them: it sends no tricks and no laps, and is still paid what it earns otherwise.
-Games that don't say it still race with everyone; they can't be in a Grand Prix room, and as hosts
+Server 1.5.0 added [voice chat](#voice-chat), also without a new version: `welcome` has `voice`, and a game that doesn't
+know it is never sent any.
+Games that don't say `gp` still race with everyone; they can't be in a Grand Prix room, and as hosts
 they get no bots in the two new ships.
 
 ## Connecting
 
 | Client sends | Server replies |
 |---|---|
-| `{ t:"hello", v:2, name:"Ana", racer:"nyla", gp?:true }` | `{ t:"welcome", id:"p1", name, v:2, s, tracks:[…], racers:[…], roomSize:8, gp:{…} }` |
+| `{ t:"hello", v:2, name:"Ana", racer:"nyla", gp?:true }` | `{ t:"welcome", id:"p1", name, v:2, s, tracks:[…], racers:[…], roomSize:8, gp:{…}, voice:{…} }` |
 | `{ t:"ping", c:<client ms> }` | `{ t:"pong", c, s }` |
 
 `hello` must come first. `v` is 1 or 2 (`welcome` echoes it); any other `v` gets
 `error{code:"version"}` and the socket is closed.
 `gp` in `hello`: this game knows the Grand Prix and all six racers. `gp` in `welcome`: the
-[rules](#grand-prix). `racers`: the ships this server lets you fly.
+[rules](#grand-prix). `voice`: what [voice chat](#voice-chat) needs. `racers`: the ships this server lets you fly.
 Clients estimate the clock offset from `ping`/`pong`: `offset ≈ s − (c + rtt/2)`.
 
 ## HTTP long-polling
@@ -222,6 +224,32 @@ next race. Bots spend their credits by themselves. The next race starts when eve
 `ready`, or at `shopEndsAt` (75 seconds; no clock for a player on their own). After the last race the
 room is back in the lobby, still set to a Grand Prix, and points, credits and parts are gone.
 
+## Voice chat
+
+Players in a **private** room can talk to each other. Nobody is in the chat until they join it, and leaving the room
+leaves it. The sound never passes through the server: each pair of games in the chat opens a WebRTC connection of its own,
+and the server passes on what the two need to do that.
+
+`welcome.voice.ice` is the list for `RTCPeerConnection`'s `iceServers`.
+
+| Client sends | What happens |
+|---|---|
+| `{ t:"voice", on:true, mic?:bool }` | Joins the room's voice chat. `mic:false`: listening only, or muted. |
+| `{ t:"voice", mic:bool }` | The microphone goes on or off. |
+| `{ t:"voice", on:false }` | Leaves it. |
+| `{ t:"voice", to:"p2", n:<their number>, d:{…} }` | Passes `d` on to one player, who gets `{ t:"voice", from:"p1", n:<your number>, d:{…} }`. |
+
+In `room.players`, whoever is in the chat has `voice`, a number that is new each time they join, and `mic`. A message goes
+through only if both are in the chat and `n` is the number the other has now; otherwise it is dropped without an error,
+because that is what happens when someone leaves while you were connecting.
+
+Of each pair, the game whose `id` comes first (as text) makes the offer. `d` is theirs to agree on; the game uses:
+
+- `c`: which attempt this belongs to. A new one replaces the connection before it.
+- `sdp`: `{ type, sdp }`, the offer or the answer. `ice`: a list of candidates, collected for a moment so they don't
+  use up the message budget.
+- `again:true`: asks the one who makes the offers to start over.
+
 ## Errors
 
 `{ t:"error", code, msg }` — `msg` is shown to players as is.
@@ -235,6 +263,7 @@ room is back in the lobby, still set to a Grand Prix, and points, credits and pa
 | `roomfull`, `racing` | can't join that room now |
 | `oldgame` | a Grand Prix with a game that doesn't know it |
 | `noshop`, `maxed`, `money` | a part can't be bought: not between races, already at its last mark, too dear |
+| `voice` | voice chat in a public room |
 | `host`, `notready` | only the host may do that, or a player isn't ready |
 | `busy`, `full` | the server is out of rooms or connections |
 | `rate` | more than 60 messages a second (keep it up and the socket closes) |
