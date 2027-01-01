@@ -6,14 +6,14 @@ import { createPolling } from './poll.mjs';
 import { Lobby } from './rooms.mjs';
 import { LIMITS, PROTOCOL_VERSION } from './protocol.mjs';
 
-export const SERVER_VERSION = '1.4.1';
+export const SERVER_VERSION = '1.5.0';
 
 /**
  * Build the server (not yet listening). `origins`: allowed browser origins for WebSocket connections
- * (empty = any). Returns { server, lobby, failed, close, … }; `failed(where, error)` notes something that went wrong.
+ * (empty = any). `ice`: for voice chat, see protocol.mjs. Returns { server, lobby, failed, close, … }; `failed(where, error)` notes something that went wrong.
  */
-export function createGameServer({ origins = [], limits = {}, log = console.log } = {}) {
-  const lobby = new Lobby({ limits });
+export function createGameServer({ origins = [], limits = {}, ice, log = console.log } = {}) {
+  const lobby = new Lobby({ limits, ice });
   const started = Date.now();
   // what went wrong while serving, the last few: hosts don't always keep a log (`/debug/errors`; the count is in /health)
   const errors = { count: 0, last: [] };

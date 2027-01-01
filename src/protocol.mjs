@@ -54,6 +54,23 @@ export const LIMITS = {
   idleMs: 60000,
 };
 
+/**
+ * Voice chat: the sound goes straight from player to player (WebRTC), never through this server, which only passes on
+ * what two games need to find each other. These public servers tell a game its own address on the internet; where that
+ * isn't enough (some phone networks, strict firewalls) a relay is needed, see ICE_SERVERS in the README.
+ */
+export const DEFAULT_ICE = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+
+/** the ICE_SERVERS setting: a JSON list of { urls, username?, credential? }; anything else is a mistake worth saying */
+export function iceServers(text) {
+  if (!text) return DEFAULT_ICE;
+  const list = JSON.parse(text), strings = v => (typeof v === 'string' ? [v] : v);
+  const ok = s => s && typeof s === 'object' && Array.isArray(strings(s.urls)) && strings(s.urls).length > 0
+    && strings(s.urls).every(u => typeof u === 'string' && /^(stun|turns?):/.test(u));
+  if (!Array.isArray(list) || !list.every(ok)) throw new Error('ICE_SERVERS must be a JSON list like [{"urls":"stun:example.com:3478"}]');
+  return list.map(s => ({ urls: strings(s.urls), ...(s.username ? { username: String(s.username), credential: String(s.credential ?? '') } : {}) }));
+}
+
 /** room codes: four letters with nothing easily misread (no I, L, O, 0, 1) */
 export const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 

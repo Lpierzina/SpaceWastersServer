@@ -13,8 +13,11 @@
 // Grand Prix: the host can set a room to five races instead of one (`format`). The same racers fly all five; between
 // them the room is in the `shop` phase, where money won buys parts (grandprix.mjs has the rules). Only games that say
 // `gp` in their hello can be in such a room: an older one wouldn't know what parts everyone has.
+//
+// Voice chat: players in a private room can talk to each other. The sound goes straight from game to game; the server
+// says who is in on it (`voice`), and passes the two sides of each connection on between people who both are.
 import {
-  PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, TRACKS, RACERS, NEW_RACERS, BOT_LEVELS, BOT_ROSTER, LIMITS, CODE_ALPHABET,
+  PROTOCOL_VERSION, MIN_PROTOCOL_VERSION, TRACKS, RACERS, NEW_RACERS, BOT_LEVELS, BOT_ROSTER, LIMITS, CODE_ALPHABET, DEFAULT_ICE,
   cleanName, cleanCode, num,
 } from './protocol.mjs';
 import { GP, GP_RULES, Series, addMove, noMoves, pickTracks } from './grandprix.mjs';
@@ -26,7 +29,7 @@ const FORMATS = ['race', 'gp'];
 const canHostBots = p => !!p && p.v >= 2;
 
 export class Lobby {
-  constructor({ now = Date.now, limits = {}, random = Math.random } = {}) {
+  constructor({ now = Date.now, limits = {}, random = Math.random, ice = DEFAULT_ICE } = {}) {
     this.now = now;
     this.random = random;
     this.limits = { ...LIMITS, ...limits };
@@ -36,6 +39,9 @@ export class Lobby {
     this.rooms = new Map();
     this.nextId = 1;
     this.nextBot = 1;
+    this.nextVoice = 1;
+    /** what a game needs to find a friend's through their routers, for voice chat */
+    this.ice = ice;
     this.started = now();
   }
 
@@ -51,6 +57,8 @@ export class Lobby {
     const p = {
       id: 'p' + (this.nextId++).toString(36), conn, name: 'Waster', racer: 'vex', hello: false, v: 0, gp: false,
       room: null, slot: 0, ready: false,
+      /** in the room's voice chat: a number of its own each time they join it (0: not in it), and whether their microphone is on */
+      voice: 0, mic: true,
       state: null, stateFresh: false, finished: false, finishTime: null, progress: 0,
       rate: { windowStart: this.now(), count: 0, strikes: 0 },
     };
@@ -111,6 +119,7 @@ export class Lobby {
       case 'config': return this.config(p, m);
       case 'start': return this.startRequest(p);
       case 'buy': return this.buy(p, m);
+      case 'voice': return this.voice(p, m);
       case 'state': return this.state(p, m);
       case 'fx': return this.fx(p, m);
       case 'flash': return this.flash(p, m);
@@ -130,7 +139,7 @@ export class Lobby {
     p.gp = m.v >= 2 && m.gp === true;
     p.name = cleanName(m.name);
     if (RACERS.includes(m.racer)) p.racer = m.racer;
-    this.send(p, { t: 'welcome', id: p.id, name: p.name, v: p.v, s: this.now(), tracks: TRACKS, racers: RACERS, roomSize: this.limits.roomSize, gp: GP_RULES });
+    this.send(p, { t: 'welcome', id: p.id, name: p.name, v: p.v, s: this.now(), tracks: TRACKS, racers: RACERS, roomSize: this.limits.roomSize, gp: GP_RULES, voice: { ice: this.ice } });
   }
 
   // ---- rooms ---------------------------------------------------------------------------------
@@ -204,7 +213,7 @@ export class Lobby {
     // every seat taken with bots in some of them: the newest bot gives its seat up
     if (this.racers(room).length >= this.limits.roomSize && room.bots.size) room.bots.delete([...room.bots.keys()].at(-1));
     const slot = this.freeSlot(room);
-    Object.assign(p, { room, slot, ready: false, state: null, stateFresh: false, finished: false, finishTime: null, progress: 0 });
+    Object.assign(p, { room, slot, ready: false, voice: 0, mic: true, state: null, stateFresh: false, finished: false, finishTime: null, progress: 0 });
     room.players.set(p.id, p);
     if (!room.players.has(room.host)) room.host = p.id;
     this.fillBots(room);
@@ -220,7 +229,7 @@ export class Lobby {
     const room = p.room;
     if (!room) return;
     room.players.delete(p.id);
-    p.room = null; p.ready = false; p.state = null;
+    p.room = null; p.ready = false; p.state = null; p.voice = 0;
     if (room.players.size === 0) { this.rooms.delete(room.code); return; }
     if (room.host === p.id) room.host = this.pickHost(room);
     room.gp?.retire(p.id);
@@ -275,7 +284,7 @@ export class Lobby {
       players: this.racers(room).sort((a, b) => a.slot - b.slot)
         .map(o => (o.bot
           ? { id: o.id, name: o.name, racer: o.racer, slot: o.slot, ready: true, bot: true }
-          : { id: o.id, name: o.name, racer: o.racer, slot: o.slot, ready: o.ready })),
+          : { id: o.id, name: o.name, racer: o.racer, slot: o.slot, ready: o.ready, ...(o.voice ? { voice: o.voice, mic: o.mic } : {}) })),
     };
   }
 
@@ -296,6 +305,27 @@ export class Lobby {
   sendRoom(room) {
     const msg = { t: 'room', room: this.roomView(room) };
     for (const o of room.players.values()) this.send(o, msg);
+  }
+
+  /**
+   * Voice chat. `on`: join it or leave it; `mic`: whether you can be heard (muted, or only listening: no). With `to`,
+   * something for one other player's game, which needs it to connect to yours: passed on as it is, if you both are in the
+   * chat and `n` is still their number in it. Private rooms only: a code is shared with friends, a quick match isn't.
+   */
+  voice(p, m) {
+    const room = p.room;
+    if (!room) return this.error(p, 'noroom', 'You are not in a room.');
+    if (room.public) return this.error(p, 'voice', 'Voice chat is for private rooms.');
+    if (m.to !== undefined) {
+      const o = room.players.get(String(m.to));
+      if (p.voice && o && o !== p && o.voice && o.voice === m.n && m.d && typeof m.d === 'object') this.send(o, { t: 'voice', from: p.id, n: p.voice, d: m.d });
+      return; // (someone who just left: nothing to say about it)
+    }
+    const was = `${p.voice}${p.mic}`;
+    if (typeof m.mic === 'boolean') p.mic = m.mic;
+    if (m.on === true && !p.voice) p.voice = this.nextVoice++;
+    else if (m.on === false) p.voice = 0;
+    if (was !== `${p.voice}${p.mic}`) this.sendRoom(room);
   }
 
   set(p, m) {
@@ -580,6 +610,7 @@ export class Lobby {
       rooms: this.rooms.size, players: this.players.size, racing: rooms.filter(r => r.phase !== 'lobby').length,
       grandsPrix: rooms.filter(r => r.gp).length,
       bots: rooms.reduce((n, r) => n + r.bots.size, 0),
+      talking: [...this.players.values()].filter(p => p.voice).length,
     };
   }
 }

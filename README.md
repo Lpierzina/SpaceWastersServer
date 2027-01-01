@@ -15,6 +15,8 @@ over WebSockets.
 - **Bots**: the host can fill empty seats with up to 7 AI racers (Easy, Normal or Hard). They give
   their seats to players who join. The host's game flies them; if the host leaves mid-race, the
   next host's game takes them over.
+- **Voice chat**: players in a private room can talk over their headsets, if they choose to. The sound goes
+  straight from game to game, encrypted; the server only introduces the players to each other and never hears it.
 - Every game flies its own ship and sends its position 20 times a second; the server starts every
   race on one shared clock, relays the ships, EMPs, bombs and rams between players, and settles the results.
 
@@ -30,7 +32,7 @@ It listens on `$PORT` (default 8080). In the game, open the page with
 `?server=ws://localhost:8080` to use a local server, or set the server address in
 Multiplayer → Server.
 
-- `GET /health` → `{ ok, version, protocol, uptime, errors, rooms, players, racing, grandsPrix, bots }`
+- `GET /health` → `{ ok, version, protocol, uptime, errors, rooms, players, racing, grandsPrix, bots, talking }`
   (`errors`: how many things went wrong since it started; it carries on)
 - `GET /debug/errors` → the last 20 of them, with where they happened
 - `GET /` → a line of text saying what this is
@@ -39,6 +41,19 @@ Multiplayer → Server.
 Optional: `ALLOWED_ORIGINS=https://spacewastelandracer.shadw.app,http://localhost:5173` refuses
 WebSocket connections from other web pages (connections without an Origin header, such as
 tests and tools, are always allowed).
+
+### Voice chat
+
+Two games talk directly (WebRTC), and need a STUN server to learn their own address on the internet. The public ones of
+Cloudflare and Google are used unless `ICE_SERVERS` says otherwise, as a JSON list:
+
+```bash
+ICE_SERVERS='[{"urls":"stun:stun.example.com:3478"},{"urls":"turn:turn.example.com:3478","username":"u","credential":"c"}]' node server.mjs
+```
+
+Some pairs of players can't reach each other directly, mostly on mobile networks and behind strict firewalls; the game
+tells them so, and they race on without hearing each other. A TURN server relays the sound for them. None is set up: they cost money to run.
+The games are told whatever is in `ICE_SERVERS`, a TURN password included, so give it one that can be changed.
 
 ## Test
 
@@ -49,7 +64,7 @@ node --test test/*.test.mjs
 The tests cover the WebSocket framing (including a raw socket sending fragmented and unmasked
 frames), the room and race rules on a hand-wound clock, bots (seats, relay, finishes, EMPs, the
 host leaving mid-race, version-1 games), the Grand Prix (points, credits, the shop and its clock,
-players leaving, the reset), a whole two-player race through the real server, and that it stays up: started
+players leaving, the reset), voice chat (who is in it, what is passed on and what isn't), a whole two-player race through the real server, and that it stays up: started
 through a linked folder or a launcher, with connections cut off at any point, and with a message that breaks a room.
 
 ## Deploy on Shadw
